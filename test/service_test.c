@@ -5,12 +5,16 @@
 #include <string.h>
 #include <unistd.h>
 #define SERVICE_MS(x) ((x) / 20 + 1)
-static char g_settings[128];
+static char g_settings[128], g_net_state[128], g_net_conf[128], g_net_lock[128];
 #define SERVICE_SETTINGS g_settings
+#define WIFI_STATE g_net_state
+#define WIFI_CONF g_net_conf
+#define WIFI_LOCK g_net_lock
 static _Atomic int g_up = 1000000;      /* ms since the goggles' start */
 #define SERVICE_UP_MS() g_up
 #include "../view/service.c"
 #include "../view/settings.c"
+#include "../view/wifi.c"
 #include <pthread.h>
 #include <sys/resource.h>
 
@@ -475,6 +479,71 @@ static void module_that_stays_is_no_reason_to_stop(void) {
     g_quiet_fails = 0;
 }
 
+/* The Network mod's hotspot: its state file and config, nothing moved yet */
+#define UP "state=up\nmode=hotspot\nband=both\n"
+static void wifi(const char *state, const char *conf) {
+    memset(&net, 0, sizeof net);
+    gone("network.conf");
+    if (state) file("network.state", state); else gone("network.state");
+    if (conf) file("network.conf", conf);
+}
+static void hotspot_moves_and_comes_back(void) {
+    wifi(UP, "mode=hotspot\nhotspot_5g=1\nap_ssid=Goggles\n");
+    wifi_calm(1);
+    CHECK(has("network.conf", "hotspot_5g=0") && !has("network.conf", "hotspot_5g=1") && has("network.conf", "ap_ssid=Goggles"));
+    file("network.conf", "mode=hotspot\nap_ssid=Other\nhotspot_5g=0\n");     /* another key changed meanwhile */
+    wifi_back();
+    CHECK(has("network.conf", "hotspot_5g=1") && has("network.conf", "ap_ssid=Other"));
+    char b[8];
+    wifi(UP, NULL);                     /* no config: it stays, empty */
+    wifi_calm(1);
+    CHECK(has("network.conf", "hotspot_5g=0"));
+    wifi_calm(0);                       /* wifi_24 turned off */
+    CHECK(get(g_net_conf, b, sizeof b) == 0 && !net.moved);
+    wifi(UP, "mode=hotspot\n");         /* set otherwise meanwhile */
+    wifi_calm(1);
+    file("network.conf", "mode=hotspot\nhotspot_5g=1\n");
+    wifi_calm(1); wifi_back();
+    CHECK(has("network.conf", "hotspot_5g=1") && !has("network.conf", "hotspot_5g=0"));
+    wifi(UP, "mode=hotspot\n");         /* the lock is busy: the next round */
+    const int fd = open(g_net_lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    CHECK(flock(fd, LOCK_EX) == 0);
+    wifi_calm(1);
+    CHECK(!has("network.conf", "hotspot_5g"));
+    close(fd);
+    wifi_calm(1);
+    CHECK(has("network.conf", "hotspot_5g=0"));
+    wifi_back();
+}
+static void hotspot_is_left_alone(void) {
+    static char big[TG_WIFI_CONFIG_MAX + 1], b[sizeof big + 1];
+    const char *cases[][2] = { { UP, "hotspot_5g=0\nchannel=6\n" }, { UP, "channel_5g=off\n" }, { UP, big },
+        { "state=up\nmode=join\nband=both\n", "mode=join\n" }, { "state=stopping\nmode=hotspot\n", "" }, { NULL, "" } };
+    memset(big, 'x', sizeof big - 1);   /* longer than the Network mod reads */
+    memcpy(big, "hotspot_5g=1\n", 13);
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
+        wifi(cases[i][0], cases[i][1]);
+        wifi_calm(1);
+        CHECK(!net.moved && get(g_net_conf, b, sizeof b) >= 0 && !strcmp(b, cases[i][1]));
+        CHECK(net.warned == (i == 3));  /* a joined network: the log says to choose 2.4 GHz */
+    }
+    wifi("state=up\nmode=join\nband=24\n", "");
+    wifi_calm(1);
+    CHECK(!net.warned);
+}
+static void hotspot_comes_back_when_analog_ends(void) {
+    const char *how[] = { "good", "crash" };
+    for (int i = 0; i < 2; i++) {
+        wifi(UP, "mode=hotspot\n");
+        start(R5, how[i]);
+        CHECK(until("network.conf", "hotspot_5g=0"));
+        if (!i) { CHECK(until("analog.status", "name=R5")); file("analog.cmd", "set-mode digital\n"); }
+        pthread_join(T, NULL);
+        CHECK(has("analog.status", i ? "state=failed" : "state=digital") && !has("network.conf", "hotspot_5g"));
+    }
+    wifi(NULL, NULL);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) return child(argc, argv);
     signal(SIGUSR1, on_quit);
@@ -482,6 +551,9 @@ int main(int argc, char **argv) {
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-service-XXXXXX");
     if (!mkdtemp(g_dir)) return 1;
     snprintf(g_settings, sizeof g_settings, "%s/settings.conf", g_dir);
+    snprintf(g_net_state, sizeof g_net_state, "%s/network.state", g_dir);
+    snprintf(g_net_conf, sizeof g_net_conf, "%s/network.conf", g_dir);
+    snprintf(g_net_lock, sizeof g_net_lock, "%s/.lock", g_dir);
     setenv("SETTINGS", g_settings, 1);
     giving_up_keeps_unknown_keys();
     log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); a_clock_that_stays_is_no_reason_to_stop(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
@@ -489,6 +561,7 @@ int main(int argc, char **argv) {
     narrow_after_wide_gets_a_fresh_radio(); search_without_samples_gets_a_fresh_radio();
     module_is_quiet_while_analog_is_on(); module_is_left_to_the_updater_at_the_start(); module_comes_back_after_a_killed_service();
     module_comes_back_for_an_armed_aircraft(); module_that_stays_is_no_reason_to_stop();
+    hotspot_moves_and_comes_back(); hotspot_is_left_alone(); hotspot_comes_back_when_analog_ends();
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);
     if (system(c) != 0) fails++;

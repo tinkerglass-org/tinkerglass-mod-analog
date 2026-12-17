@@ -30,4 +30,9 @@
 #define TG_CLOCK_FIXED "dji,no-change-rate"
 #define TG_CLOCK_MOST_PPM 100
 
+#define TG_WIFI_CONFIG "network.conf"
+#define TG_WIFI_CONFIG_LOCK ".lock"
+#define TG_WIFI_CONFIG_MAX 8192
+#define TG_WIFI_STATE "network/network.state"
+
 #endif /* TG_ANALOG_CONTRACT_H */

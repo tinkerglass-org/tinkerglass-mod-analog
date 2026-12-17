@@ -72,6 +72,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain. Applies at once. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
+| `wifi_24` | on | While analog is on, the Network mod's hotspot runs on 2.4 GHz instead of 5 GHz, which disturbs the 5.8 GHz picture; its setting is put back when analog ends. A joined network is left alone (the service log says to set its band to `24`). Without the Network mod nothing changes. |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, signal, gain and
 the samples lost to the ring and to pauses, and each break of the stream with how long it was silent.
@@ -263,6 +264,9 @@ ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that i
   the radio with DJI's firmware and tables. If the service and the modded UI are both killed at once, a power cycle does.
 - **DJI's radio firmware stays as it is.** The hook is only ever in the radio's RAM and is loaded anew each time analog
   starts. With the mod installed and boot start on, the goggles come back in the mode used last, analog included.
+- **The Network mod's hotspot setting.** While its hotspot is up, the service sets only `hotspot_5g=0` in
+  `config/network.conf` (under the lock `tg config` uses), and the Network mod moves the link to 2.4 GHz. When analog
+  ends the old value, or its absence, is put back, unless it was changed meanwhile. A killed service leaves it at `0`.
 - **Known firmware only.** The UI's build number, every pointer that is replaced, and the radio firmware's words that
   are about to change are compared first. If one differs, it is left alone.
 - **The panel gets its timing back.** Analog changes its blanking only, for 59.94 or 50 Hz, with DJI's own calls, and goes back to

@@ -36,5 +36,12 @@
     "version": 32,
     "fixed": "dji,no-change-rate",
     "most_ppm": 100
+  },
+  "wifi": {
+    "$comment": "The Network mod's files as it reads them (view/wifi.c): its config under TG_PATH_CONFIG with the lock tgc_cfg_set takes there, its config buffer (a file must be shorter), and its state file under TG_PATH_RUN. The Network mod is optional, so its version is not pinned.",
+    "config": "network.conf",
+    "config_lock": ".lock",
+    "config_max": 8192,
+    "state": "network/network.state"
   }
 }

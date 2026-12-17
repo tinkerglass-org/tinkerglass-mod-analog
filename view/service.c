@@ -23,6 +23,7 @@
 #include "scan.h"
 #include "settings.h"
 #include "trim.h"
+#include "wifi.h"
 #include "tg_contract.h"
 
 #ifndef SERVICE_MS                      /* the host test runs on a faster clock */
@@ -208,6 +209,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
      * until the radio is loaded again. */
     int spent;
     int64_t since = 0;
+    int rounds = 0;
     struct { char *p; const char *n; } names[] = { { F.cmd, "analog.cmd" }, { F.status, "analog.status" },
         { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.flying, FILES_FLYING }, { F.lock, SERVICE_LOCK }, { F.list, SERVICE_LIST } };
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) snprintf(names[i].p, sizeof F.cmd, "%s/%s", dir, names[i].n);
@@ -227,6 +229,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         log_cap(STDERR_FILENO, TG_LIMIT_LOG_BYTES);
         if (take(&want)) { fails = 0; say("asked for %s", want.what == W_VIEW ? want.name : want.what == W_SCAN ? "a search" : "digital"); now.what = W_NOTHING; }
         if (want.what == W_DIGITAL || want.what == W_NOTHING) break;
+        if (rounds++ % 10 == 0) { analog_settings_t s; settings_read(SERVICE_SETTINGS, &s); wifi_calm(s.wifi_24); }
 
         if (want.what == W_VIEW && list_open()) {
             if (child || !paused) { finish(child); child = 0; now.what = W_NOTHING; state("paused"); }
@@ -304,6 +307,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         else rc = 1;
     }
     capture_full(0);                    /* again: until here the UI could start another, and the first may have failed */
+    wifi_back();                        /* last: the radio and the panel matter more in tgd's 3 s */
     if (rc) forget_mode();
     state(rc ? "failed" : "digital");
     close(lock);

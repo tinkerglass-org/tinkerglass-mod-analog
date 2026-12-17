@@ -37,6 +37,7 @@
   "capabilities": [
     "restarts the goggles' O4 radio with a small receive program in its RAM while analog is on, and with DJI's firmware afterwards",
     "switches off the goggles' 2.4 GHz link to DJI's remotes while analog is on",
+    "moves the Network mod's hotspot from 5 GHz to 2.4 GHz while analog is on, and puts the setting back afterwards",
     "adds an ANALOG row to the stock Select Aircraft menu",
     "records what the goggles show with their own recorder while analog is on",
     "sets DJI's recorder to the camera's frame rate for each analog recording and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
@@ -247,6 +248,13 @@
       "default": true,
       "live": true,
       "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. Off: the antennas in the headband are not used. The picture starts again within a second."
+    },
+    "wifi_24": {
+      "type": "bool",
+      "label": "2.4 GHz Wi-Fi",
+      "default": true,
+      "live": true,
+      "help": "While analog is on, the Network mod's hotspot runs on 2.4 GHz: 5 GHz Wi-Fi disturbs the analog picture. Its setting is put back when analog ends. A joined network is left alone."
     }
   },
   "menu": [
