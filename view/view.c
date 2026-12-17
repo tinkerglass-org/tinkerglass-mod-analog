@@ -39,6 +39,7 @@
 #include "later.h"
 #include "pace.h"
 #include "picture.h"
+#include "quickkey.h"
 #include "radio.h"
 #include "scan.h"
 #include "screen.h"
@@ -395,6 +396,7 @@ static void field_end(uint64_t t_us) {
     }
     __atomic_store_n(&g_bad, clear ? 0 : g_bad + 1, __ATOMIC_RELAXED);
     __atomic_store_n(&g_good, clear ? g_good + 1 : 0, __ATOMIC_RELAXED);
+    if (clear) quickkey_set_video(1);
     __atomic_store_n(&g_fields, g_fields + 1, __ATOMIC_RELAXED);
     __atomic_store_n(&g_synced, g_synced + (unsigned)clear, __ATOMIC_RELAXED);
     __atomic_store_n(&g_kept, (uint64_t)D.hsync_on_time << 32 | D.line_ctr, __ATOMIC_RELAXED);
@@ -781,6 +783,7 @@ static void status(int mhz) {
     jumps = g_jumps; steps = g_steps; lines = g_lines; line_ctr = D.line_ctr; on_time = D.hsync_on_time;
     const video_second_t sec = { .fields = n, .clear = ok, .noise = pct, .syncs = l, .on_time = kept };
     const int locking = g_fields < 60, video = video_next(&v, &sec, locking), link = video_link(&sec, locking);
+    if (!video && !g_good) quickkey_set_video(0);
     const int battery = hud_battery_known();
     __atomic_store_n(&g_video, video, __ATOMIC_RELAXED);
     snprintf(t, sizeof t, "state=viewing\nlink=%d\nvideo=%d\nnoise=%u\nsync=%u\nlines=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\nhud_battery=%d\n",
@@ -825,6 +828,8 @@ static int g_set_read;                  /* atomic: g_set_next holds a reading no
 static void settings_fetch(void) {
     if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) return;
     settings_read(TG_PATH_CONFIG "/" SETTINGS_FILE, &g_set_next);
+    if (!g_set_next.back_to_exit) quickkey_set_back_exit(0);
+    screen_set_back_lease(g_set_next.back_to_exit);
     __atomic_store_n(&g_set_read, 1, __ATOMIC_RELEASE);
 }
 
@@ -930,6 +935,8 @@ int main(int argc, char **argv) {
     picture_init(g_width, g_height);
     fm_cvbs_init(&D, RADIO_RATE, 1);
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
+    quickkey_set_back_exit(set.back_to_exit);
+    screen_set_back_lease(set.back_to_exit);
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
     int h, v;
@@ -1005,6 +1012,7 @@ int main(int argc, char **argv) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
                 settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
+                quickkey_set_back_exit(set.back_to_exit);
             }
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }

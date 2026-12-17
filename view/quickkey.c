@@ -12,6 +12,7 @@
 #define _GNU_SOURCE
 #endif
 #include "quickkey.h"
+#include "screen.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -30,9 +31,27 @@
 
 #define QUICK_ENTRY "analog.1"          /* mod.json's second menu entry (hidden): the quick bar */
 #define AGAIN_MS 800                    /* one press, one bar: the menu takes ~100 ms to start it */
+#define BACK_CONFIRM_MS 2000            /* on air, require a second Back within 2 s to avoid accidental flight exits */
 
 static pthread_t g_thread;
 static volatile int g_run, g_started;
+static int g_back_exit = 1;             /* atomic: settings' back_to_exit */
+static int g_has_video;                 /* atomic: 1 while locked video is on air */
+
+void quickkey_set_back_exit(int enabled) { __atomic_store_n(&g_back_exit, enabled ? 1 : 0, __ATOMIC_RELAXED); }
+void quickkey_set_video(int has_video) { __atomic_store_n(&g_has_video, has_video ? 1 : 0, __ATOMIC_RELAXED); }
+
+int quickkey_back_should_exit(int enabled, int has_video, long long now_ms, long long *armed_ms)
+{
+    if (!enabled) { if (armed_ms) *armed_ms = 0; return 0; }
+    if (!has_video) { if (armed_ms) *armed_ms = 0; return 1; }
+    if (armed_ms && *armed_ms && now_ms - *armed_ms <= BACK_CONFIRM_MS) {
+        *armed_ms = 0;
+        return 1;
+    }
+    if (armed_ms) *armed_ms = now_ms;
+    return 0;
+}
 
 static long long mono_ms(void)
 {
@@ -72,28 +91,67 @@ static void open_bar(void)
         fprintf(stderr, "quickkey: no launch request (%s)\n", strerror(errno));
 }
 
+static void leave_analog(void)
+{
+    char path[256];
+    snprintf(path, sizeof path, "%s/analog-leave", TG_PATH_ANALOG_DIR);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        close(fd);
+        fprintf(stderr, "quickkey: back pressed -> leaving analog\n");
+    } else {
+        fprintf(stderr, "quickkey: cannot write %s (%s)\n", path, strerror(errno));
+    }
+}
+
 static void *watch(void *arg)
 {
     (void)arg;
-    char dev[64];
-    snprintf(dev, sizeof dev, "/dev/input/%s", TG_KEY_UP_DEV);
-    int fd = open(dev, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) { fprintf(stderr, "quickkey: %s: %s\n", dev, strerror(errno)); return NULL; }
-    long long last = 0;
+    char up_dev[64], back_dev[64];
+    snprintf(up_dev, sizeof up_dev, "/dev/input/%s", TG_KEY_UP_DEV);
+    snprintf(back_dev, sizeof back_dev, "/dev/input/%s", TG_KEY_BACK_DEV);
+    int up_fd = open(up_dev, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    int back_fd = !strcmp(up_dev, back_dev) ? up_fd : open(back_dev, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (back_fd < 0 && up_fd >= 0)
+        fprintf(stderr, "quickkey: %s: %s\n", back_dev, strerror(errno));
+    screen_set_back_available(back_fd >= 0);
+    if (up_fd < 0 && back_fd < 0) {
+        fprintf(stderr, "quickkey: %s: %s\n", up_dev, strerror(errno));
+        return NULL;
+    }
+    struct pollfd pfds[2];
+    int nfds = 0;
+    if (up_fd >= 0) pfds[nfds++] = (struct pollfd){ up_fd, POLLIN, 0 };
+    if (back_fd >= 0 && back_fd != up_fd) pfds[nfds++] = (struct pollfd){ back_fd, POLLIN, 0 };
+
+    long long last_up = 0, last_back = 0, back_armed = 0;
     while (g_run) {
-        struct pollfd p = { fd, POLLIN, 0 };
-        if (poll(&p, 1, 200) <= 0) continue;
-        struct input_event ev[16];
-        ssize_t n = read(fd, ev, sizeof ev);
-        for (ssize_t i = 0; i < n / (ssize_t)sizeof ev[0]; i++) {
-            if (ev[i].type != EV_KEY || ev[i].code != TG_KEY_UP_CODE || ev[i].value != 1) continue;
-            long long now = mono_ms();
-            if (now - last < AGAIN_MS || buttons_taken()) continue;
-            last = now;
-            open_bar();
+        if (poll(pfds, (nfds_t)nfds, 200) <= 0) continue;
+        for (int f = 0; f < nfds; f++) {
+            if (!(pfds[f].revents & POLLIN)) continue;
+            struct input_event ev[16];
+            ssize_t n = read(pfds[f].fd, ev, sizeof ev);
+            for (ssize_t i = 0; i < n / (ssize_t)sizeof ev[0]; i++) {
+                if (ev[i].type != EV_KEY || ev[i].value != 1) continue;
+                const long long now = mono_ms();
+                if (ev[i].code == TG_KEY_UP_CODE) {
+                    if (now - last_up < AGAIN_MS || buttons_taken()) continue;
+                    last_up = now;
+                    open_bar();
+                } else if (ev[i].code == TG_KEY_BACK_CODE) {
+                    if (now - last_back < 150 || buttons_taken()) continue;
+                    last_back = now;
+                    const int enabled = __atomic_load_n(&g_back_exit, __ATOMIC_RELAXED);
+                    const int has_video = __atomic_load_n(&g_has_video, __ATOMIC_RELAXED);
+                    if (quickkey_back_should_exit(enabled, has_video, now, &back_armed))
+                        leave_analog();
+                }
+            }
         }
     }
-    close(fd);
+    screen_set_back_available(0);
+    if (back_fd >= 0 && back_fd != up_fd) close(back_fd);
+    if (up_fd >= 0) close(up_fd);
     return NULL;
 }
 
@@ -102,6 +160,7 @@ void quickkey_start(void)
     if (g_started) return;
     g_run = 1;
     g_started = pthread_create(&g_thread, NULL, watch, NULL) == 0;
+    if (!g_started) screen_set_back_available(0);
 }
 
 void quickkey_stop(void)

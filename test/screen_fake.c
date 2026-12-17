@@ -11,6 +11,8 @@ int screen_open(int w, int h, int (*wait)(void)) {
     for (int i = 0; i < 2; i++) { b[i].y = calloc(1, (size_t)W * h * 3 / 2); b[i].uv = b[i].y + W * h; b[i].stride = W; }
     return 0;
 }
+void screen_set_back_lease(int on) { (void)on; }
+void screen_set_back_available(int ok) { (void)ok; }
 screen_buf_t *screen_get(void) {
     screen_buf_t *r = NULL;
     pthread_mutex_lock(&mu);

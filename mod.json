@@ -241,6 +241,13 @@
       "live": true,
       "help": "Off by default: the channel matrix opens right away on your last channel so you can tune immediately or pick any channel. When on, opening in analog mode searches automatically if the last scan is old or found no video (never over a live picture)."
     },
+    "back_to_exit": {
+      "type": "bool",
+      "label": "Back exits analog",
+      "default": true,
+      "live": true,
+      "help": "Pressing Back over the analog view leaves analog mode and returns to the main screen (single press on static, double press within 2 s while a live picture is on air). In DJI menus and popups Back stays theirs. Applies at once."
+    },
     "cp_offload": {
       "type": "bool",
       "label": "CP offload",
