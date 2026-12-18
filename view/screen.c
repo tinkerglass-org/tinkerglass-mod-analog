@@ -237,6 +237,21 @@ static void timing_open(void) {
 
 int screen_timing(int *h, int *v) { *h = S.h; *v = S.v; return S.h ? 0 : -1; }
 
+int screen_panel_stock(void) {
+    if (load() < 0) return -1;
+    uint32_t zero = 0, w[64] = { 0 };
+    int r = H.device_open("/dev/dji_display", &zero, &S.dev);
+    if (!r) r = H.display_open(S.dev, &S.disp, 0);
+    if (r) { fprintf(stderr, "screen: display: %d\n", r); if (S.dev) H.device_close(S.dev); return -1; }
+    if (H.mode_get(S.disp, w) == 0 && w[0] != MODE_OWN) r = 0;          /* the panel's or DJI's: left alone */
+    else if ((r = mode_set(MODE_PANEL)) != 0) fprintf(stderr, "screen: the panel keeps our timing: %d\n", r);
+    else fprintf(stderr, "screen: the panel's mode is back\n");
+    H.display_close(S.dev, &S.disp);
+    H.device_close(S.dev);
+    S.disp = S.dev = NULL;
+    return r ? -1 : 0;
+}
+
 int screen_stop(int h, int v) {
     H.wait_sync(S.disp);
     return H.output(S.disp, 0) || timing_set(h, v) ? -1 : 0;

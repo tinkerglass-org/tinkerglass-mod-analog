@@ -217,7 +217,7 @@ static void *g_product, *g_product_class;
 EXPORT void DeviceMiscProductType_OnSetValue(void *self, int type)
 {
     REAL(void, "DeviceMiscProductType_OnSetValue", void *, int);
-    if (t_commit && stock_ui_analog() && g_auto_object && request_digital()) {
+    if (t_commit && stock_ui_analog() && g_auto_object && g_product && request_digital()) {
         g_type = type;
         __atomic_store_n(&g_type_waits, 1, __ATOMIC_RELEASE);
         return;
@@ -236,8 +236,10 @@ EXPORT void DuStatusMenuUavSwitchDataSource_onCommit(void *self, void *box)
 static void set_type(void *arg)
 {
     (void)arg;
+    void *product = g_auto_object && g_product ? g_auto_object(g_product, g_product_class) : NULL;
+    if (!product) { TG_LOG(H, TG_WARN, "the radio is back, but aircraft type %d cannot be set", g_type); return; }
     TG_LOG(H, TG_INFO, "the radio is back: switching to aircraft type %d", g_type);
-    DeviceMiscProductType_OnSetValue(g_auto_object(g_product, g_product_class), g_type);
+    DeviceMiscProductType_OnSetValue(product, g_type);
 }
 
 static void watch_aircraft(void *root);
@@ -405,7 +407,7 @@ static void stay_awake(int on)
 
 /* ---- is an O4 aircraft flying? (UI thread, 4 times a second) --------------
  * DJI's own summary for the OSD. Seen with an O4 Pro: it follows arming and disarming within half a second. */
-static int g_flying;
+static int g_flying, g_blind, g_known;
 static struct { void *status, *status_class; int (*connected)(void *), (*motors)(void *); } A;
 
 static int64_t mono_ms(void)
@@ -425,14 +427,18 @@ static void watch_aircraft(void *root)
 {
     static int64_t next, until;
     const int64_t now = mono_ms();
-    if (now < next || !A.motors || !g_auto_object || !root || !child(root, U.osd, 0)) return;
+    /* blind: stock_ui_start() found no way to tell */
+    if (g_blind || now < next || !root || !child(root, U.osd, 0)) return;
     next = now + 250;
     if (g_refused && now >= g_refused) { g_refused = 0; toast_again(root); }
     void *s = g_auto_object(A.status, A.status_class);      /* with analog on there is no aircraft, unless that failed */
     __atomic_store_n(&g_flying, s ? stock_ui_is_flying(A.connected(s) & 0xff, A.motors(s) & 0xff, now, &until) : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_known, 1, __ATOMIC_RELEASE);
 }
 
 int stock_ui_flying(void) { return __atomic_load_n(&g_flying, __ATOMIC_RELAXED); }
+int stock_ui_flying_known(void) { return __atomic_load_n(&g_known, __ATOMIC_ACQUIRE); }
+int stock_ui_blind(void) { return g_blind; }
 
 static void refuse_with(const char *why)
 {
@@ -584,16 +590,21 @@ void stock_ui_start(const tg_host *host)
     S(g_set_visible, "CoreGroup__OnSetVisible"); S(g_new_str, "EwNewStringAnsi");
     S(g_share_str, "EwShareString"); S(g_set_frame, "MxBindableMenuItemIndexedImageValue_OnSetValueRef");
 #undef S
+    *(void **)&g_auto_object = dlsym(RTLD_DEFAULT, "EwGetAutoObject");     /* the armed check needs it too */
     if (dlsym(RTLD_DEFAULT, "DeviceMiscgProductType") && dlsym(RTLD_DEFAULT, "__vmt_DeviceMiscProductType")) {
         g_product = dlsym(RTLD_DEFAULT, "DeviceMiscgProductType");
         g_product_class = dlsym(RTLD_DEFAULT, "__vmt_DeviceMiscProductType");
-        *(void **)&g_auto_object = dlsym(RTLD_DEFAULT, "EwGetAutoObject");
     }
     A.status = dlsym(RTLD_DEFAULT, "DuOSDgCommonStatus");
     A.status_class = dlsym(RTLD_DEFAULT, "__vmt_DuOSDCommonStatus");
     *(void **)&A.connected = dlsym(RTLD_DEFAULT, "DuOSDCommonStatus_OnGetIsUavConnectedProp");
     if (A.status && A.status_class && A.connected) *(void **)&A.motors = dlsym(RTLD_DEFAULT, "DuOSDCommonStatus_OnGetIsMotorUpProp");
-    if (!A.motors) TG_LOG(H, TG_WARN, "this UI does not tell whether an aircraft is armed");
+    /* Cannot tell whether an O4 aircraft is armed: analog is not entered (stock_ui_blind), so the radio is never taken
+     * from one in flight. Flying stays 0: putting a radio back is never held up by it. */
+    if (!A.motors || !g_auto_object || !U.count || !U.at || !U.osd) {
+        g_blind = 1;
+        TG_LOG(H, TG_WARN, "this UI does not tell whether an aircraft is armed: analog is refused");
+    }
     U.idle = dlsym(RTLD_DEFAULT, "DuPowerManagementgIdleManager");
     U.idle_class = dlsym(RTLD_DEFAULT, "__vmt_DuPowerManagementIdleManager");
     *(void **)&U.idle_state = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_OnGetState");

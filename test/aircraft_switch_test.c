@@ -22,6 +22,8 @@ int stock_ui_analog(void) { return analog_on; }
 void stock_ui_row(int row) { told_row = row; }
 static int flies, refusals;
 int stock_ui_flying(void) { return flies; }
+static int blind;
+int stock_ui_blind(void) { return blind; }
 void stock_ui_refuse(void) { refusals++; }
 void *stock_ui_icon(void) { return NULL; }
 

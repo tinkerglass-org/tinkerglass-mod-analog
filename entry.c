@@ -46,7 +46,9 @@
 
 #define ENTER_FRESH_MS 5000
 #define POLL_MS 250
+#define LEAVE_TRIES 40          /* 10 s of rounds for the way back to O4 */
 #define START_AFTER_S 5
+#define KNOWN_WAIT_S 60         /* for the UI to say whether an O4 aircraft is armed, before analog is resumed */
 
 /* Standard 5.8 GHz band letters (channels.c has the full table). */
 static const char *const BANDS[11] = { "A","B","E","F","R","L","D","U","O","H","X" };
@@ -307,12 +309,31 @@ static int entry_step(void)
  * refresh keeps the UI's own record straight. */
 static void leave_step(void)
 {
-    if (access(g_leave, F_OK) != 0) return;
-    unlink(g_leave);
-    if (cmd_append(g_cmd, "set-mode digital") == 0 && conf_set_mode(g_conf, "0") == 0)
+    static int tries, sent;
+    if (access(g_leave, F_OK) != 0) { tries = sent = 0; return; }
+    /* ANALOG pressed since: the newer choice wins, and a late mode=0 must not undo it */
+    if (tries && access(g_enter, F_OK) == 0) {
+        unlink(g_leave);
+        tries = sent = 0;
+        TG_LOG(H, TG_INFO, "leaving analog gave way to a newer ANALOG");
+        return;
+    }
+    /* The marker stays until both are written: a lock that is busy for a moment (files_lock: half a second) must not
+     * lose the way back to O4. The command goes once; only what failed is tried again. */
+    if (!sent) sent = cmd_append(g_cmd, "set-mode digital") == 0;
+    if (sent && conf_set_mode(g_conf, "0") == 0) {
+        unlink(g_leave);
+        tries = sent = 0;
         TG_LOG(H, TG_INFO, "an aircraft was chosen: the radio goes digital");
-    else
-        TG_LOG(H, TG_WARN, "the leave command could not be written");
+        return;
+    }
+    if (++tries < LEAVE_TRIES) {
+        if (tries == 1) TG_LOG(H, TG_WARN, "the leave command could not be written: again in the next round");
+        return;
+    }
+    unlink(g_leave);
+    TG_LOG(H, TG_ERROR, "the leave %s could not be written in %d tries", sent ? "conf" : "command", LEAVE_TRIES);
+    tries = sent = 0;
 }
 
 static int service_runs(void)
@@ -504,15 +525,42 @@ static int was_analog(econf_t *c)
 
 /* Commands from before this UI are stale unless a service still works on them;
  * the goggles come up analog again when that is how they were left. */
-static void service_resume(void)
+static int g_resume;     /* rounds left to resume analog, waiting for the UI to say whether an O4 aircraft is armed */
+
+/* Not over an armed O4 aircraft (the goggles restarted in flight), nor before the UI can tell. While it waits the
+ * other steps go on: a choice made meanwhile (a command, a service, an aircraft) ends the wait. */
+static void resume_step(void)
 {
     char line[64];
+    econf_t c;
+    if (!g_resume) return;
+    g_resume--;
+    if (service_runs() || !files_missing(g_cmd) || !was_analog(&c)) { g_resume = 0; return; }
+    const char *no = stock_ui_blind() ? "the UI does not tell whether an aircraft is armed"
+                   : stock_ui_flying_known() && stock_ui_flying() ? "an O4 aircraft is armed"
+                   : !stock_ui_flying_known() && !g_resume ? "the UI did not tell in time whether an aircraft is armed" : NULL;
+    if (no) {
+        /* the conf says digital too: the UI's record and the next start agree with the radio */
+        TG_LOG(H, TG_WARN, "analog was on last, but %s: the radio stays with O4", no);
+        if (conf_set_mode(g_conf, "0") != 0) TG_LOG(H, TG_WARN, "the conf could not be set to digital");
+        g_resume = 0;
+        g_coming = 0;
+        return;
+    }
+    if (!stock_ui_flying_known()) return;       /* the next round */
+    g_resume = 0;
+    tune_cmd(line, sizeof line, &c);
+    if (cmd_append(g_cmd, line) == 0) TG_LOG(H, TG_INFO, "analog was on last: %s", line);
+}
+
+static void service_resume(void)
+{
     econf_t c;
     if (service_runs()) return;
     unlink(g_cmd);
     if (!was_analog(&c)) return;
-    tune_cmd(line, sizeof line, &c);
-    if (cmd_append(g_cmd, line) == 0) TG_LOG(H, TG_INFO, "analog was on last: %s", line);
+    g_resume = KNOWN_WAIT_S * 1000 / POLL_MS;
+    resume_step();
 }
 
 /* For the channel list and the service, which are other processes */
@@ -546,6 +594,7 @@ static void *worker(void *arg)
     service_resume();
     for (;;) {
         flying_step();
+        resume_step();
         leave_step();
         entry_step();
         service_step();
@@ -603,6 +652,30 @@ int test_wants_screen(const char *cmds, int ours, const char *conf) { char l[96]
 int test_works(const char *status) { return works(status); }
 int test_clean_exit_ack(const char *status, int changed) { return clean_exit_ack(status, changed); }
 int test_set_mode(const char *path, const char *value) { return conf_set_mode(path, value); }
+/* The resume at the UI's start (first), then a round of the worker, over the files in dir; the rounds left */
+int test_resume(const char *dir, const tg_host *h, int first)
+{
+    const tg_host *was = H;
+    H = h;
+    snprintf(g_cmd, sizeof g_cmd, "%s/analog.cmd", dir);
+    snprintf(g_conf, sizeof g_conf, "%s/analog.conf", dir);
+    snprintf(g_lock, sizeof g_lock, "%s/service.lock", dir);
+    if (first) service_resume(); else resume_step();
+    H = was;
+    return g_resume;
+}
+/* One round of the worker's leave step over the files in dir, with h as the host (its log) */
+void test_leave_step(const char *dir, const tg_host *h)
+{
+    const tg_host *was = H;     /* the test links every module into one unit: their H is one */
+    H = h;
+    snprintf(g_cmd, sizeof g_cmd, "%s/analog.cmd", dir);
+    snprintf(g_conf, sizeof g_conf, "%s/analog.conf", dir);
+    snprintf(g_leave, sizeof g_leave, "%s/analog-leave", dir);
+    snprintf(g_enter, sizeof g_enter, "%s/analog-enter", dir);
+    leave_step();
+    H = was;
+}
 void test_tune_cmd(char *out, size_t n, const char *conf) { econf_t c; conf_load(&c, conf); tune_cmd(out, n, &c); }
 int test_home(char *out, size_t n, const char *conf, const char *status, int running, int coming, int flying, int failed) { return home_text(out, n, "pid=7\nstart=9\n", conf, status, running, coming, flying, failed); }
 #endif

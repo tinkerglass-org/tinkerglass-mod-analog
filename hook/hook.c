@@ -1571,7 +1571,7 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t a0, uint32_t a1, uint3
             ant_dst[1] |= hb_word1(&g_hb.h, (int)g_hb.looked, (int)g_hb.side, (int)g_hb.used);
             ant_dst[2] |= hb_word2(g_hb.gain);
             g_hb.looked = 0u;
-            g_cp_fine = cp_up(peak >> 4);
+            if (take >= 1024u) g_cp_fine = cp_up(peak >> 4);    /* a short frame's peak says nothing: below */
         } else {
             peak = pk_pack(&rd, take, stride, fmt, ph2 ? shift | shiftb << 8 : shift, cached, buf + sizeof(*fh) + (ph2 ? IQP_PH8X2_PRELUDE : 0u));
         }
@@ -1830,7 +1830,6 @@ static void odji_sdr_task_big(void *arg)
 {
     uint8_t fast[PK_FAST_LEN] __attribute__((aligned(32)));
     if (((uintptr_t)fast >> 20) == 0x200u) g_pk_fast = fast;
-    REG32(0x6117fff4u) = (uint32_t)(uintptr_t)fast;     /* test: where it went */
     odji_sdr_task(arg);
 }
 

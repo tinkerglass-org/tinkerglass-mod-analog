@@ -22,6 +22,10 @@ static inline int stock_ui_is_flying(int connected, int motors, int64_t now_ms, 
 }
 /* Any thread: a connected O4 aircraft has its motors on, or had when the link went less than 10 s ago */
 int stock_ui_flying(void);
+/* 1 once the UI has said at least once whether an O4 aircraft is armed */
+int stock_ui_flying_known(void);
+/* 1 when this UI cannot tell at all: analog is then never entered */
+int stock_ui_blind(void);
 /* UI thread: say why ANALOG was refused (the aircraft is armed) */
 void stock_ui_refuse(void);
 /* Any thread: the same with another reason, a string that stays */

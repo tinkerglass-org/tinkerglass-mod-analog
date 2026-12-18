@@ -21,6 +21,9 @@ int  screen_vsync(void);                /* waits for the panel's next vertical s
 /* The panel's refresh: pixels in a row and rows, both with blanking, at 237.6 MHz. Near 59.94 or 50 Hz after
  * screen_open(), which changes it if need be; screen_close() puts it back. -1: it is not known how. */
 int  screen_timing(int *h, int *v);
+/* For a picture that was killed or crashed (service.c): the panel left on a timing of ours (MODE_OWN) gets its own
+ * mode back, any other is left as it is. Needs no plane and no lease. */
+int  screen_panel_stock(void);
 /* A new one takes effect while the panel stands still: stop, then start. The first vertical sync that screen_vsync()
  * sees comes one refresh of the timing before and about SCREEN_START us after the call to start, or SCREEN_START_NEW if the
  * new one differs (measured with the picture running). With the radio running too, 28 of 62 came SCREEN_START_FAST us after

@@ -223,8 +223,9 @@ static void hook_set(void *self, int index)
         request_digital();
         return;
     }
-    if (stock_ui_flying()) {
-        NOTE(TG_INFO, "ANALOG refused: the aircraft is armed");
+    if (stock_ui_flying() || stock_ui_blind()) {
+        NOTE(TG_INFO, "ANALOG refused: %s", stock_ui_blind() ? "this UI does not tell whether an aircraft is armed"
+                                                              : "the aircraft is armed");
         stock_ui_refuse();
         g_ew.post((slot_t){ self, g_ew.dismiss }, self);        /* the picture and the reason, not a menu */
         return;

@@ -518,6 +518,7 @@ static void clean(const radio_frame_t *r) {
     static uint32_t lost;
     lost += r->u.h.lost;
     if (!r->u.h.n) return;
+    if (r->u.h.n > OFFSET_BLOCK) { lost += r->u.h.n; return; }      /* more than a block holds: no radio of ours sends it */
     const uint8_t *src = r->u.bytes + sizeof r->u.h;
     block_t *b = &C.b[C.wr % BLOCKS];
     b->n = r->u.h.n; b->ant = (int)IQP_FMT_ANT(r->u.h.fmt); b->lost = lost; b->epoch = r->gain_epoch; b->ideal = skew_ideal(&g_skew);
@@ -889,6 +890,7 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "serve")) return service(TG_PATH_ANALOG_DIR, "/proc/self/exe", argv[2], &g_exit);
     if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
     if (argc == 2 && !strcmp(argv[1], "stock")) return gfsk_back(), radio_stock(1) < 0;
+    if (argc == 2 && !strcmp(argv[1], "panel")) return screen_panel_stock() < 0;
     if (argc >= 3 && !strcmp(argv[1], "scan")) {
         const int common = argc > 3 && !strcmp(argv[3], "common");
         if (argc > 4 && !strcmp(argv[4], "live")) {

@@ -66,6 +66,8 @@ static volatile int c_term;
 static void on_term(int s) { (void)s; c_term = 1; }
 static int child(int argc, char **argv) {
     const char *how = getenv("CHILD");
+    if (argc == 2 && !strcmp(argv[1], "panel")) {      /* the panel helper: counts itself */
+        FILE *f = fopen(getenv("PANEL"), "a"); if (f) { fputs("back\n", f); fclose(f); } return 0; }
     if (!strcmp(argv[1], "scan")) {
         char once[300];
         snprintf(once, sizeof once, "%s.deaf", argv[2]);
@@ -342,6 +344,28 @@ static void hang_is_restarted(void) {
     end();
     CHECK(g_stocks == 1);
 }
+/* A picture that crashed or was killed could not put the panel's mode back: the helper does; a clean end needs none */
+static void panel_is_put_back_after_a_dead_picture(void) {
+    gone("panel");
+    start(R5, "crash");
+    pthread_join(T, NULL);
+    CHECK(has("panel", "back"));
+    gone("panel");
+    start(R5, "hang");
+    for (int i = 0; i < 600 && g_loads < 2; i++) usleep(5000);
+    end();
+    CHECK(has("panel", "back"));
+    gone("panel");
+    start(R5, "deaf");                          /* ignores SIGTERM: killed at the end */
+    CHECK(until("analog.status", "name=R5"));
+    end();
+    CHECK(has("panel", "back"));
+    gone("panel");
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    end();
+    CHECK(!has("panel", "back"));
+}
 static void stop_always_restores(void) {
     start(R5, "deaf");                          /* a child that ignores SIGTERM */
     CHECK(until("analog.status", "name=R5"));
@@ -528,8 +552,11 @@ int main(int argc, char **argv) {
     if (!mkdtemp(g_dir)) return 1;
     snprintf(g_settings, sizeof g_settings, "%s/settings.conf", g_dir);
     setenv("SETTINGS", g_settings, 1);
+    static char panel[128];
+    snprintf(panel, sizeof panel, "%s/panel", g_dir);
+    setenv("PANEL", panel, 1);
     giving_up_keeps_unknown_keys();
-    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); a_clock_that_stays_is_no_reason_to_stop(); search_then_choose(); live_spectrum_then_choose(); live_spectrum_no_ipc_keeps_mode(); live_spectrum_stops_when_requester_gone(); crashes_end_in_digital(); hang_is_restarted();
+    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); a_clock_that_stays_is_no_reason_to_stop(); search_then_choose(); live_spectrum_then_choose(); live_spectrum_no_ipc_keeps_mode(); live_spectrum_stops_when_requester_gone(); crashes_end_in_digital(); hang_is_restarted(); panel_is_put_back_after_a_dead_picture();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     narrow_after_wide_gets_a_fresh_radio(); search_without_samples_gets_a_fresh_radio();
     module_is_quiet_while_analog_is_on(); module_is_left_to_the_updater_at_the_start(); module_comes_back_after_a_killed_service();

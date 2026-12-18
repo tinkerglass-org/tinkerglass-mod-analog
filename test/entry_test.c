@@ -17,9 +17,17 @@
 #include "../record.c"
 #include "../playback.c"
 #include "../see_through.c"
+#include <stdarg.h>
+#include <sys/file.h>
+static void leave_log(char level, const char *component, const char *fmt, ...) { (void)level; (void)component; (void)fmt; }
+static const tg_host LEAVE_HOST = { .mod_id = "analog", .log = leave_log };
 static int fake_analog = 1;
 int stock_ui_analog(void) { return fake_analog; }
-int stock_ui_flying(void) { return 0; }
+static int fake_flying, fake_known = 1;
+int stock_ui_flying(void) { return fake_flying; }
+int stock_ui_flying_known(void) { return fake_known; }
+static int fake_blind;
+int stock_ui_blind(void) { return fake_blind; }
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message) { (void)analog; (void)connecting; (void)hud_battery; (void)message; }
 void stock_ui_refuse_later(const char *why) { (void)why; }
 
@@ -160,6 +168,101 @@ int main(void)
     CHECK(kept == sizeof text - 1 && !memcmp(text, "mode=0\nxxx", 10), "and the file left alone");
     unlink(path);
     snprintf(path, sizeof path, "%s/files.lock", dir); unlink(path); rmdir(dir);
+
+    /* ---- leaving analog: the marker stays until the command and the conf are written ---- */
+    {
+        char d[] = "/tmp/tg-leave-XXXXXX", p[96], b[256];
+        CHECK(mkdtemp(d) != NULL, "a directory for leaving");
+        snprintf(p, sizeof p, "%s/analog.conf", d);
+        f = fopen(p, "w"); fputs("mode=1\nband=R\n", f); fclose(f);
+        snprintf(p, sizeof p, "%s/analog-leave", d);
+        f = fopen(p, "w"); fclose(f);
+        snprintf(p, sizeof p, "%s/files.lock", d);
+        const int busy = open(p, O_RDWR | O_CREAT, 0644);
+        CHECK(busy >= 0 && flock(busy, LOCK_EX) == 0, "the lock held by another writer");
+        test_leave_step(d, &LEAVE_HOST);
+        snprintf(p, sizeof p, "%s/analog-leave", d);
+        CHECK(access(p, F_OK) == 0, "a busy lock: the marker stays for the next round");
+        flock(busy, LOCK_UN); close(busy);
+        test_leave_step(d, &LEAVE_HOST);
+        CHECK(access(p, F_OK) != 0, "written: the marker is gone");
+        snprintf(p, sizeof p, "%s/analog.conf", d);
+        b[0] = 0; if ((f = fopen(p, "r"))) { b[fread(b, 1, sizeof b - 1, f)] = 0; fclose(f); }
+        CHECK(!strcmp(b, "mode=0\nband=R\n"), "the conf says digital, the rest kept");
+        snprintf(p, sizeof p, "%s/analog.cmd", d);
+        b[0] = 0; if ((f = fopen(p, "r"))) { b[fread(b, 1, sizeof b - 1, f)] = 0; fclose(f); }
+        CHECK(strstr(b, "set-mode digital\n") != NULL, "the radio is sent back to digital");
+        /* the command goes, the conf cannot be written: only the conf is tried again */
+        unlink(p);
+        snprintf(p, sizeof p, "%s/analog.conf", d); unlink(p); mkdir(p, 0755);
+        snprintf(p, sizeof p, "%s/analog-leave", d); f = fopen(p, "w"); fclose(f);
+        test_leave_step(d, &LEAVE_HOST);
+        test_leave_step(d, &LEAVE_HOST);
+        CHECK(access(p, F_OK) == 0, "an unwritable conf: the marker stays");
+        snprintf(p, sizeof p, "%s/analog.conf", d); rmdir(p);
+        f = fopen(p, "w"); fputs("mode=1\n", f); fclose(f);
+        test_leave_step(d, &LEAVE_HOST);
+        snprintf(p, sizeof p, "%s/analog.cmd", d);
+        b[0] = 0; if ((f = fopen(p, "r"))) { b[fread(b, 1, sizeof b - 1, f)] = 0; fclose(f); }
+        CHECK(!strcmp(b, "set-mode digital\n"), "the command sent once over the retries");
+        snprintf(p, sizeof p, "%s/analog-leave", d);
+        CHECK(access(p, F_OK) != 0, "and once the conf is written, the marker is gone");
+        /* ANALOG pressed while leaving was still retried: the newer choice wins */
+        snprintf(p, sizeof p, "%s/analog.cmd", d); unlink(p);
+        snprintf(p, sizeof p, "%s/analog.conf", d); unlink(p); mkdir(p, 0755);
+        snprintf(p, sizeof p, "%s/analog-leave", d); f = fopen(p, "w"); fclose(f);
+        test_leave_step(d, &LEAVE_HOST);
+        snprintf(p, sizeof p, "%s/analog-enter", d); f = fopen(p, "w"); fclose(f);
+        test_leave_step(d, &LEAVE_HOST);
+        snprintf(p, sizeof p, "%s/analog-leave", d);
+        CHECK(access(p, F_OK) != 0, "a newer ANALOG: leaving gives way");
+        snprintf(p, sizeof p, "%s/analog.conf", d); rmdir(p);
+        const char *names[] = { "analog.cmd", "analog.conf", "files.lock", "analog-enter" };
+        for (int i = 0; i < 4; i++) { snprintf(p, sizeof p, "%s/%s", d, names[i]); unlink(p); }
+        rmdir(d);
+    }
+
+    /* ---- the UI starts and analog was on last: resumed only over a known, disarmed O4 ---- */
+    {
+        char d[] = "/tmp/tg-resume-XXXXXX", p[96], b[256];
+        CHECK(mkdtemp(d) != NULL, "a directory for resuming");
+        /* known, flying, blind: resumed at once; the conf after it (mode) */
+        const int cases[4][5] = { { 1, 0, 0, 1, 1 }, { 1, 1, 0, 0, 0 }, { 1, 0, 1, 0, 0 }, { 0, 0, 0, 0, 1 } };
+        const char *why[4] = { "known and disarmed: resumed", "an armed O4 aircraft: not resumed, the conf digital",
+                               "a UI that cannot tell: not resumed, the conf digital", "not known yet: it waits (last: the wait goes on below)" };
+        for (int k = 0; k < 4; k++) {
+            snprintf(p, sizeof p, "%s/analog.conf", d);
+            f = fopen(p, "w"); fputs("mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n", f); fclose(f);
+            snprintf(p, sizeof p, "%s/analog.cmd", d); unlink(p);
+            fake_known = cases[k][0]; fake_flying = cases[k][1]; fake_blind = cases[k][2];
+            const int left = test_resume(d, &LEAVE_HOST, 1);
+            b[0] = 0; if ((f = fopen(p, "r"))) { b[fread(b, 1, sizeof b - 1, f)] = 0; fclose(f); }
+            CHECK((strstr(b, "set-mode analog") != NULL) == cases[k][3], why[k]);
+            CHECK((left > 0) == (k == 3), "only an unknown state waits");
+            snprintf(p, sizeof p, "%s/analog.conf", d);
+            b[0] = 0; if ((f = fopen(p, "r"))) { b[fread(b, 1, sizeof b - 1, f)] = 0; fclose(f); }
+            CHECK((strstr(b, "mode=1") == b) == cases[k][4], why[k]);
+        }
+        /* it waits, the UI tells: then resumed */
+        fake_known = 1; fake_flying = 0; fake_blind = 0;
+        CHECK(test_resume(d, &LEAVE_HOST, 0) == 0, "the wait ends once known");
+        snprintf(p, sizeof p, "%s/analog.cmd", d);
+        b[0] = 0; if ((f = fopen(p, "r"))) { b[fread(b, 1, sizeof b - 1, f)] = 0; fclose(f); }
+        CHECK(strstr(b, "set-mode analog") != NULL, "known after a wait: resumed");
+        /* it never tells: the conf says digital at the end of the wait */
+        snprintf(p, sizeof p, "%s/analog.cmd", d); unlink(p);
+        fake_known = 0;
+        for (int left = test_resume(d, &LEAVE_HOST, 1); left > 0; ) left = test_resume(d, &LEAVE_HOST, 0);
+        b[0] = 0; if ((f = fopen(p, "r"))) { b[fread(b, 1, sizeof b - 1, f)] = 0; fclose(f); }
+        CHECK(b[0] == 0, "never known: not resumed");
+        snprintf(p, sizeof p, "%s/analog.conf", d);
+        b[0] = 0; if ((f = fopen(p, "r"))) { b[fread(b, 1, sizeof b - 1, f)] = 0; fclose(f); }
+        CHECK(!strncmp(b, "mode=0", 6), "and the conf says digital");
+        fake_known = 1;
+        const char *names[] = { "analog.cmd", "analog.conf", "files.lock" };
+        for (int i = 0; i < 3; i++) { snprintf(p, sizeof p, "%s/%s", d, names[i]); unlink(p); }
+        rmdir(d);
+    }
 
     /* ---- a video from the Album ---- */
     int held = 0;
