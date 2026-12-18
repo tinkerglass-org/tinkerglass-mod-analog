@@ -2,6 +2,9 @@
 /*
  * N3 RFIC receive-gain runtime (Goggles N3, fw 01.00.0900; ported from analog-n3's
  * s2_ap_hook.c g3_set_rx_gain, GPL-3.0-or-later, combined under AGPLv3 section 13).
+ * Smooth 5.8 GHz gain steps and complement-checked in-band gain word ported from
+ * OpenN3Display v0.4.2 sdr/n3_gain_map.h (Copyright (C) 2026 nitinbngowda,
+ * GPL-3.0-or-later, combined under AGPLv3 section 13).
  * Pure decision logic + register-level helper functions shared with the hook and the host test.
  * The 17-word 5.8 GHz gain LUT (0x16..0x06) drives L1C's own SPI sequencer; the AP hook
  * patches it, the CH0/CH1 SPI templates and CH1's live register (r21=0x7c, r25).
@@ -19,12 +22,48 @@
 #define N3GAIN_STOCK_R25 0x16u
 #define N3GAIN_RESTORE_ARG 0xffu
 #define N3GAIN_CUSTOM_FLAG 0x80000000u
+#define N3GAIN_INBAND_MARK 0x20470000u
+#define N3GAIN_INBAND_NONE 0xffffffffu
 
-/* Hardware-calibrated 14-step monotonic 5.8 GHz RX gain table (r25; r21 stays 0x7c). */
+/* Smooth 14-step monotonic 5.8 GHz RX gain table (r25; r21 stays 0x7c).
+ * Only bits 4:0 change gain (~2-3 dB per code on N3). Replaces the shipped
+ * 0x08 -> 0x0e (~15-17 dB) jump with 0x0a/0x0c while keeping 0x00, 0x16, 0x17. */
 static const uint8_t n3gain_r25_table[N3GAIN_STEPS] = {
-    0x00u, 0x02u, 0x04u, 0x06u, 0x08u, 0x0eu, 0x0fu,
-    0x10u, 0x11u, 0x12u, 0x13u, 0x14u, 0x16u, 0x17u
+    0x00u, 0x02u, 0x04u, 0x06u, 0x08u, 0x0au, 0x0cu,
+    0x0eu, 0x10u, 0x12u, 0x14u, 0x15u, 0x16u, 0x17u
 };
+
+static inline uint32_t n3gain_code(int idx)
+{
+    return n3gain_r25_table[idx < 0 ? 0 : (idx >= (int)N3GAIN_STEPS ? (int)N3GAIN_STEPS - 1 : idx)];
+}
+
+/* Displayed attenuation relative to stock index 12 (2 dB/step convention). */
+static inline int n3gain_atten_db(int idx)
+{
+    return idx >= 13 ? -5 : (12 - idx) * 2;
+}
+
+/* Pack index into a complement-checked in-band gain word (never collides with bw 0/4/5). */
+static inline uint32_t n3gain_pack(int idx)
+{
+    const uint32_t c = n3gain_code(idx);
+    return N3GAIN_INBAND_MARK | ((c ^ 0xffu) << 8) | c;
+}
+
+/* Return gain code only for the 14 valid packed words, else N3GAIN_INBAND_NONE. */
+static inline uint32_t n3gain_unpack(uint32_t a2)
+{
+    if ((a2 & 0xffff0000u) != N3GAIN_INBAND_MARK) return N3GAIN_INBAND_NONE;
+    for (int i = 0; i < (int)N3GAIN_STEPS; i++) if (a2 == n3gain_pack(i)) return a2 & 0xffu;
+    return N3GAIN_INBAND_NONE;
+}
+
+/* Encode index as the raw CMD_N3_GAIN argument (0x80000000 | (0x7c << 8) | code). */
+static inline uint32_t n3gain_usb_arg(int idx)
+{
+    return N3GAIN_CUSTOM_FLAG | (N3GAIN_STOCK_R21 << 8) | n3gain_code(idx);
+}
 
 /* Decode a CMD_N3_GAIN a0 argument: 0xff restore stock, 0x80000000|(r21<<8)|r25 custom,
  * else index 0..13 (clamped to 12 above 13 as analog-n3 does). Returns restore flag. */

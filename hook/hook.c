@@ -30,6 +30,7 @@
 #include "n3cp_ap.h"
 #if TG_TUNE_LAYOUT == 2
 #include "dcf.h"
+#include "n3_scan_slot.h"
 #endif
 #include "iq_pack_lut.h"
 
@@ -343,11 +344,14 @@ COLD static uint32_t tune_5g_sync(uint32_t nf, uint32_t *out_ms)
      * keep-open path; without it the search machine closes the RX window periodically (DMA stalls). */
     if (REG32(0x73029db0u) == 0x7320d040u) REG32(0x73029db0u) = 0x7320e050u;
     __asm__ volatile("dsb sy\n\t" ::: "memory");
-    uint32_t w0 = (REG32(TUNE_SLOT_A) & 0x0000ffffu) | (nf << 16);
+    const uint32_t nf0 = n3_slot0_nf(REG32(TUNE_SCAN_BW), nf, tune_cur_nf());
+    const uint32_t wait_ms = n3_tune_wait_ms(nf0 != nf);
+    uint32_t w0 = (REG32(TUNE_SLOT_A) & 0x0000ffffu) | (nf0 << 16);
     uint32_t w1 = (REG32(TUNE_SLOT_BW) & 0xffff0000u) | nf;
     REG32(TUNE_SLOT_A)  = w0;
     REG32(TUNE_SLOT_BW) = w1;
 #else
+    const uint32_t wait_ms = 800u;
     uint32_t bw0 = REG32(TUNE_SCAN_BW) & 0xffff0000u;
     uint32_t bw1 = REG32(TUNE_SLOT_B_BW) & 0xffff0000u;
     uint32_t flg = REG32(TUNE_SLOT_A) & 0x0000ffffu;
@@ -359,11 +363,17 @@ COLD static uint32_t tune_5g_sync(uint32_t nf, uint32_t *out_ms)
     __asm__ volatile("dsb sy\n\t" ::: "memory");
     uint32_t cur = 0u;
     uint32_t ms = 0u;
-    for (; ms < 800u; ms++) {
+    for (; ms < wait_ms; ms++) {
         cur = tune_cur_nf();
         if (cur == nf) break;
         VTASK_DELAY(1);
     }
+#if TUNE_LAYOUT == 2
+    if (nf0 != nf) {
+        REG32(TUNE_SLOT_A) = (REG32(TUNE_SLOT_A) & 0x0000ffffu) | (nf << 16);
+        __asm__ volatile("dsb sy\n\t" ::: "memory");
+    }
+#endif
     if (cur == nf && ms > 0u) {
         VTASK_DELAY(35); /* RFIC PLL/AGC stays muted ~15-30 ms after CUR_NF updates */
     }
