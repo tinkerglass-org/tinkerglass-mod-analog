@@ -29,6 +29,7 @@
 #include "tg_request.h"
 
 #define QUICK_ENTRY "analog.1"          /* mod.json's second menu entry (hidden): the quick bar */
+#define DVR_ENTRY   "analog.2"          /* mod.json's third menu entry (hidden): DVR recovery prompt */
 #define AGAIN_MS 800                    /* one press, one bar: the menu takes ~100 ms to start it */
 
 static pthread_t g_thread;
@@ -110,4 +111,18 @@ void quickkey_stop(void)
     g_run = 0;
     pthread_join(g_thread, NULL);
     g_started = 0;
+}
+
+int quickkey_launch_dvr(void)
+{
+    if (buttons_taken()) return 0;
+    char prefix[256], path[TG_REQUEST_PATH];
+    run_path(prefix, sizeof prefix, TG_FILE_LAUNCH);
+    static const char line[] = DVR_ENTRY "\n";
+    if (tg_request_put(prefix, "analog_view", line, sizeof line - 1, path, sizeof path) == 0) {
+        fprintf(stderr, "quickkey: dvr recovery prompt\n");
+        return 1;
+    }
+    fprintf(stderr, "quickkey: no dvr launch request (%s)\n", strerror(errno));
+    return 0;
 }

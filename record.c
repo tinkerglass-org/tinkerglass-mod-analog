@@ -186,7 +186,12 @@ static void capture_start(void *rm, int standard)
     else TG_LOG(H, TG_INFO, "recording: every field");
 }
 
-static volatile int g_ours;             /* started while analog */
+static pthread_mutex_t g_rec = PTHREAD_MUTEX_INITIALIZER;
+static int g_ours;                      /* started while analog (under g_rec) */
+static int g_auto_started;              /* current recording was started by auto_record (under g_rec) */
+static int g_auto_suppressed;           /* user manually stopped recording in this analog session (under g_rec) */
+static int g_auto_pause;                /* worker backoff rounds after an auto-start attempt */
+static int64_t g_auto_loss_t0;          /* monotonic ns when signal loss began during an auto recording */
 
 #define REC_FIELD_NTSC (1001 / 60000.0)
 #define REC_FIELD_PAL  (1 / 50.0)
@@ -220,6 +225,16 @@ int record_wanted(int trigger, int long_press, int running)
     if (long_press) return -1;          /* photo or video: there is only video */
     if (trigger == BY_MOTOR_UP || trigger == BY_MOTOR_OFF) return -1;   /* of no aircraft of ours */
     return !running;
+}
+
+int record_auto_want(int auto_on, int analog, int has_video, int running, int user_stopped)
+{
+    return auto_on && analog && has_video && !running && !user_stopped;
+}
+
+int record_auto_stop(int auto_started, int running, int has_video, int64_t loss_ms)
+{
+    return auto_started && running && !has_video && loss_ms >= TG_RECORD_AUTO_STOP_LOSS_MS;
 }
 
 static int state(void) { return R.get ? R.state(R.get()) : IDLE; }
@@ -262,11 +277,24 @@ static void capture_step(void *rm, int analog)
     pthread_mutex_unlock(&g_rate);
 }
 
+static void arm_retime_locked(void)
+{
+    /* a start that never began recording is replaced; one whose files wait for their times is not */
+    if (!F_GET(F.armed) || (!F_GET(F.seen) && !F_GET(F.t1))) {
+        F_SET(F.again, 0); F_SET(F.seen, 0); F_SET(F.t1, 0); F_SET(F.t0, now_ns(CLOCK_MONOTONIC)); F_SET(F.real0, now_ns(CLOCK_REALTIME) / 1000000000);
+        F_SET(F.armed, 1);
+    } else F_SET(F.again, 1);
+}
+
 int record_press(int trigger, int long_press)
 {
     if (!R.get || !stock_ui_analog()) return 0;
-    int s = state(), want = s == STOPPING ? -1 : record_wanted(trigger, long_press, record_runs());
-    if (want < 0) return 1;
+    pthread_mutex_lock(&g_rec);
+    const int s = state(), want = s == STOPPING ? -1 : record_wanted(trigger, long_press, record_runs());
+    if (want < 0) {
+        pthread_mutex_unlock(&g_rec);
+        return 1;
+    }
     if (want) {
         pthread_mutex_lock(&g_rate);
         F_SET(F.pending, now_ns(CLOCK_MONOTONIC));
@@ -276,17 +304,46 @@ int record_press(int trigger, int long_press)
         capture_start(R.get(), standard);
         pthread_mutex_unlock(&g_rate);
     }
-    int r = want ? R.start(R.get()) : R.stop(R.get());
+    const int r = want ? R.start(R.get()) : R.stop(R.get());
     if (r && want) F_SET(F.pending, 0);
-    if (r == 0) g_ours = want;
-    /* a start that never began recording is replaced; one whose files wait for their times is not */
-    if (r == 0 && want && (!F_GET(F.armed) || (!F_GET(F.seen) && !F_GET(F.t1)))) {
-        F_SET(F.again, 0); F_SET(F.seen, 0); F_SET(F.t1, 0); F_SET(F.t0, now_ns(CLOCK_MONOTONIC)); F_SET(F.real0, now_ns(CLOCK_REALTIME) / 1000000000);
-        F_SET(F.armed, 1);
-    } else if (r == 0 && want) F_SET(F.again, 1);
-    else if (r == 0) F_SET(F.t1, now_ns(CLOCK_MONOTONIC));
+    if (r == 0) {
+        g_ours = want;
+        g_auto_started = 0;
+        g_auto_suppressed = !want;
+        if (want) arm_retime_locked();
+        else F_SET(F.t1, now_ns(CLOCK_MONOTONIC));
+    }
+    pthread_mutex_unlock(&g_rec);
     TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: %s (trigger %d, was %d): %d", want ? "start" : "stop", trigger, s, r);
     return 1;
+}
+
+/* Start-only helper for auto_record: serialized with record_press(), can never stop a recording. */
+static void record_auto_start(void)
+{
+    if (!R.get || !stock_ui_analog()) return;
+    pthread_mutex_lock(&g_rec);
+    const int s = state();
+    if (g_auto_suppressed || s == STARTING || s == RECORDING || s == STOPPING) {
+        pthread_mutex_unlock(&g_rec);
+        return;
+    }
+    pthread_mutex_lock(&g_rate);
+    F_SET(F.pending, now_ns(CLOCK_MONOTONIC));
+    const int standard = F_GET(F.standard);
+    P.known = 0;                        /* DJI's changes with the O4 stream */
+    rate_change(R.get(), 1, standard, 1, 1);
+    capture_start(R.get(), standard);
+    pthread_mutex_unlock(&g_rate);
+    const int r = R.start(R.get());
+    if (r) F_SET(F.pending, 0);
+    else {
+        g_ours = 1;
+        g_auto_started = 1;
+        arm_retime_locked();
+    }
+    pthread_mutex_unlock(&g_rec);
+    TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: auto-start (was %d): %d", s, r);
 }
 
 /* GlassCoolie::handleRecordCaptureKeyEvent(bool, unsigned char) */
@@ -430,12 +487,54 @@ void record_step(int analog, const char *status)
     capture_step(rm, analog);
     if (rm && F_GET(F.armed)) retime_step(rm);
     newest_step(rm, analog);
-    if (analog || !g_ours) return;
-    g_ours = 0;
-    if (!record_runs()) return;
-    const int r = R.stop(R.get());
-    if (r == 0) F_SET(F.t1, now_ns(CLOCK_MONOTONIC));
-    TG_LOG(H, TG_INFO, "recording: stopped with analog: %d", r);
+    if (analog && rm && status) {
+        char cfg[8] = "";
+        const int auto_on = H && H->cfg_get && H->cfg_get(NULL, "auto_record", cfg, sizeof cfg) > 0 && cfg[0] == '1';
+        if (g_auto_pause > 0) g_auto_pause--;
+        const int has_video = !strncmp(status, "state=viewing\n", 14) && strstr(status, "\nlink=1\n") != NULL && strstr(status, "\nvideo=1\n") != NULL;
+        int want_start = 0, stopped = 0, stop_rc = 0;
+        pthread_mutex_lock(&g_rec);
+        const int running = record_runs();
+        if (!running) { g_auto_started = 0; g_auto_loss_t0 = 0; }
+        if (g_auto_pause == 0 && record_auto_want(auto_on, analog, has_video, running, g_auto_suppressed)) {
+            want_start = 1;
+        } else if (g_auto_started && running) {
+            const int64_t now = now_ns(CLOCK_MONOTONIC);
+            if (has_video) g_auto_loss_t0 = 0;
+            else if (!g_auto_loss_t0) g_auto_loss_t0 = now;
+            if (g_auto_loss_t0 && record_auto_stop(g_auto_started, running, has_video, (now - g_auto_loss_t0) / 1000000LL)) {
+                g_auto_started = 0;
+                g_auto_loss_t0 = 0;
+                stop_rc = R.stop(R.get());
+                if (stop_rc == 0) { g_ours = 0; F_SET(F.t1, now); }
+                stopped = 1;
+            }
+        }
+        pthread_mutex_unlock(&g_rec);
+        if (want_start) {
+            g_auto_pause = 20;          /* 5 s backoff if the recorder does not start (e.g. no SD card) */
+            record_auto_start();
+        } else if (stopped) {
+            TG_LOG(H, stop_rc ? TG_WARN : TG_INFO, "recording: stopped after %d ms signal loss: %d", TG_RECORD_AUTO_STOP_LOSS_MS, stop_rc);
+        }
+    }
+    if (analog) return;
+    int stopped = 0, r = 0;
+    pthread_mutex_lock(&g_rec);
+    g_auto_started = 0;
+    g_auto_suppressed = 0;
+    g_auto_pause = 0;
+    g_auto_loss_t0 = 0;
+    if (g_ours) {
+        g_ours = 0;
+        if (record_runs()) {
+            r = R.stop(R.get());
+            if (r == 0) F_SET(F.t1, now_ns(CLOCK_MONOTONIC));
+            stopped = 1;
+        }
+    }
+    pthread_mutex_unlock(&g_rec);
+    if (stopped) TG_LOG(H, TG_INFO, "recording: stopped with analog: %d", r);
 }
 
 void record_start(const tg_host *host)

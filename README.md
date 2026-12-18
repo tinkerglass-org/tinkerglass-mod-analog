@@ -73,6 +73,9 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain. Applies at once. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
+| `dvr_recovery` | Off | Keeps a rolling in-RAM buffer of the last 5, 10 or 15 seconds of decoded video (15 fps, ~20/40/60 MB RAM, zero SD card wear, works in all antenna modes). On signal loss it keeps recording for 1.5 s to capture the crash moment, then freezes so snow does not overwrite the footage. When enabled, the quick bar also shows a **DVR** tile to open replay manually. Applies at once. |
+| `dvr_suggest` | on | When `dvr_recovery` is enabled and signal is lost after a live picture, opens a prompt at the bottom of the screen to replay the last 5, 10 or 15 seconds. Closes automatically if live signal returns. Applies at once. |
+| `auto_record` | off | Automatically starts the goggles' DVR when analog video locks, and stops it after 5 s of signal loss or when leaving analog. Manual stop suppresses auto-start until leaving analog. Applies at once. |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, signal, gain and
 the samples lost to the ring and to pauses, and each break of the stream with how long it was silent.
@@ -296,6 +299,9 @@ npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, pic
 ```
 
 On the goggles `bin/analog_view -f 5843` shows a channel and prints its statistics every 2 s (leave analog first);
+`analog_view -f 5843 -c /mnt/media_rw/sdcard0/capture.iqp` tees the raw IQP baseband stream while viewing;
+`analog_view capture -f 5843 -o /mnt/media_rw/sdcard0/capture.iqp [-t 10] [-b 10|20] [-m 1|2|4]` captures raw baseband without decoding (use `-o -` to stream to stdout);
+`analog_view -r <recording.iqp>` replays any recorded format (`PHASE8`, `IQ44`, `PH8X2`, `IQ8X4`);
 `analog_view load <hook>` and `analog_view stock` restart the radio with the hook or without.
 
 ## Reception HUD

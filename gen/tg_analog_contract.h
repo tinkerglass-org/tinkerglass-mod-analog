@@ -14,6 +14,14 @@
 #define TG_RECORD_PAL_FPS_DEN 1000
 #define TG_RECORD_NTSC_FPS_NUM 60000
 #define TG_RECORD_NTSC_FPS_DEN 1001
+#define TG_RECORD_AUTO_STOP_LOSS_MS 5000
+
+#define TG_DVR_FPS 15
+#define TG_DVR_HOLD_AFTER_LOSS_MS 1500
+#define TG_DVR_SUGGEST_AFTER_LOSS_MS 2000
+#define TG_DVR_MIN_VIDEO_MS 2000
+#define TG_DVR_PROMPT_IDLE_MS 15000
+#define TG_DVR_CMD_FILE "dvr.cmd"
 
 #define TG_CAPTURE_SERVER "/system/bin/dji_media_server"
 #define TG_CAPTURE_LIB "/system/lib64/libOmxLcdcWBSource.so"

@@ -14,6 +14,13 @@ static int click_choice(const char *v, int dflt) {
     if (!strncmp(v, "Phase", 5)) return 2;
     return dflt;
 }
+static int dvr_choice(const char *v, int dflt) {
+    if (!strncmp(v, "Off", 3) || !strcmp(v, "0")) return 0;
+    if (!strncmp(v, "5", 1)) return 5;
+    if (!strncmp(v, "10", 2)) return 10;
+    if (!strncmp(v, "15", 2)) return 15;
+    return dflt;
+}
 /* an enum's label (mod.json's options, in G3H_* order) as its index; anything else keeps the default */
 static int choice(const char *v, const char *const *labels, int dflt) {
     for (int i = 0; labels[i]; i++) if (!strcmp(v, labels[i])) return i;
@@ -37,6 +44,8 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->hud_side = 3;                    /* Center */
     s->hud_vpos = 2;                    /* Top */
     s->hud_size = 1;                    /* Medium */
+    s->dvr_secs = 0;
+    s->dvr_suggest = 1;
     FILE *f = fopen(path, "r");
     if (!f) return;
     char line[128];
@@ -59,6 +68,8 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 3);
         if (!strcmp(line, "hud_vpos")) s->hud_vpos = choice(v, HUD_VPOS, 2);
         if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);
+        if (!strcmp(line, "dvr_recovery")) s->dvr_secs = dvr_choice(v, 0);
+        if (!strcmp(line, "dvr_suggest")) s->dvr_suggest = on(v, 1);
     }
     fclose(f);
 }

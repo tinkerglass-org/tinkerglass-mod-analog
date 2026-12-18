@@ -245,6 +245,13 @@ int main(void)
     CHECK(record_wanted(BY_RC, 0, 0) == 1, "the remote's button too");
     CHECK(record_wanted(BY_QUICK_BAR, 1, 0) == -1, "a long press (photo or video) does nothing");
     CHECK(record_wanted(BY_MOTOR_UP, 0, 0) == -1 && record_wanted(BY_MOTOR_OFF, 0, 1) == -1, "no aircraft's motors");
+    CHECK(record_auto_want(1, 1, 1, 0, 0) == 1, "auto-record starts when enabled, analog, video locked, idle");
+    CHECK(record_auto_want(0, 1, 1, 0, 0) == 0, "auto-record off does nothing");
+    CHECK(record_auto_want(1, 0, 1, 0, 0) == 0 && record_auto_want(1, 1, 0, 0, 0) == 0, "needs analog and video");
+    CHECK(record_auto_want(1, 1, 1, 1, 0) == 0 && record_auto_want(1, 1, 1, 0, 1) == 0, "not if running or user stopped");
+    CHECK(record_auto_stop(1, 1, 0, TG_RECORD_AUTO_STOP_LOSS_MS) == 1, "auto-started stops after 5 s signal loss");
+    CHECK(record_auto_stop(1, 1, 0, TG_RECORD_AUTO_STOP_LOSS_MS - 1) == 0, "not before 5 s");
+    CHECK(record_auto_stop(0, 1, 0, TG_RECORD_AUTO_STOP_LOSS_MS) == 0 && record_auto_stop(1, 1, 1, TG_RECORD_AUTO_STOP_LOSS_MS) == 0, "not manual or with video");
 
     /* ---- a recording's frame period: whole fields, from the frames and the time between the presses ---- */
     const double ntsc = 1001 / 60000.0;

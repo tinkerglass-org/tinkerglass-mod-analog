@@ -98,6 +98,14 @@
           "-O3",
           "-DCVBS_OUT_YUV"
         ]
+      },
+      "dvr_prompt": {
+        "src": [
+          "dvr_prompt.c"
+        ],
+        "use": [
+          "ui"
+        ]
       }
     },
     "images": {
@@ -247,6 +255,33 @@
       "default": true,
       "live": true,
       "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. Off: the antennas in the headband are not used. The picture starts again within a second."
+    },
+    "dvr_recovery": {
+      "type": "enum",
+      "label": "DVR recovery",
+      "default": "Off",
+      "options": [
+        "Off",
+        "5 s",
+        "10 s",
+        "15 s"
+      ],
+      "live": true,
+      "help": "Continuously records a rolling in-RAM buffer of the last 5, 10 or 15 seconds while viewing analog. Freezes automatically on signal loss so static does not overwrite crash footage. Off by default."
+    },
+    "dvr_suggest": {
+      "type": "bool",
+      "label": "Suggest on signal loss",
+      "default": true,
+      "live": true,
+      "help": "When DVR recovery is enabled and signal is lost after a live picture, shows a prompt at the bottom of the screen to replay the last 5, 10 or 15 seconds. Closes automatically if signal returns."
+    },
+    "auto_record": {
+      "type": "bool",
+      "label": "Auto record DVR",
+      "default": false,
+      "live": true,
+      "help": "Automatically starts the goggles' DVR when analog video locks, and stops it after 5 s of signal loss or when leaving analog. Off by default."
     }
   },
   "menu": [
@@ -262,6 +297,12 @@
       "label": "Analog quick bar",
       "subtitle": "Band and channel at the foot of the picture",
       "run": "quickbar",
+      "kind": "hidden"
+    },
+    {
+      "label": "DVR recovery",
+      "subtitle": "Replay the last seconds before signal loss",
+      "run": "dvr_prompt",
       "kind": "hidden"
     }
   ],

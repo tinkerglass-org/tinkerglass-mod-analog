@@ -21,6 +21,8 @@ typedef struct {
     int cp_offload;     /* four antennas: run MRC on Sparrow2 CP core (IQP_F_CP_OFFLOAD) */
     /* the reception HUD (hud.c), g3_analog_hud.h's G3H_* values */
     int hud_side, hud_vpos, hud_size;
+    int dvr_secs;       /* rolling DVR recovery buffer length in seconds: 0 (off), 5, 10, or 15 */
+    int dvr_suggest;    /* suggest DVR recovery replay popup on signal loss */
 } analog_settings_t;
 
 /* Defaults for what the file does not say, or when there is no file */

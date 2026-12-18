@@ -14,7 +14,17 @@
     "pal_fps_num": 50000,
     "pal_fps_den": 1000,
     "ntsc_fps_num": 60000,
-    "ntsc_fps_den": 1001
+    "ntsc_fps_den": 1001,
+    "auto_stop_loss_ms": 5000
+  },
+  "dvr": {
+    "$comment": "Rolling in-RAM DVR recovery buffer (view/dvr_ring.c, dvr_prompt.c): records decoded fields at fps frames/s while enabled, holds for hold_after_loss_ms into a signal dropout so the crash moment stays intact before freezing, and suggests replay after suggest_after_loss_ms once min_video_ms of valid video was seen.",
+    "fps": 15,
+    "hold_after_loss_ms": 1500,
+    "suggest_after_loss_ms": 2000,
+    "min_video_ms": 2000,
+    "prompt_idle_ms": 15000,
+    "cmd_file": "dvr.cmd"
   },
   "capture": {
     "$comment": "DJI's screen capture, the source of its recordings (capture.c): the process and, in it, the library whose loop takes the panel's refreshes.",

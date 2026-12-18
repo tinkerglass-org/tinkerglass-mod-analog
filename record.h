@@ -17,6 +17,12 @@ void record_step(int analog, const char *status);
 /* A press or the motors, as DJI numbers what triggers a recording: 1 start, 0 stop, -1 nothing */
 int record_wanted(int trigger, int long_press, int running);
 
+/* Whether auto-record should start the goggles' DVR right now */
+int record_auto_want(int auto_on, int analog, int has_video, int running, int user_stopped);
+
+/* Whether an auto-started recording should stop after continuous signal loss */
+int record_auto_stop(int auto_started, int running, int has_video, int64_t loss_ms);
+
 /* The time between a recording's frames: a whole number of camera fields (`field` s) that makes `frames` last `wall` s,
  * within the contract's slack (the start's and the stop's delay); 0 when too short or none does */
 double record_period(double wall, unsigned frames, double field);

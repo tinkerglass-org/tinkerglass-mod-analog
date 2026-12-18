@@ -51,7 +51,8 @@
 #define IQP_SHIFT_MAX_PHASE8  9u    /* bits [15:9]: the largest shift that stays inside 16 bits */
 #define IQP_SHIFT_MAX_IQ44    12u   /* bits [15:12] */
 
-/* Every frame: this header, then `n` payload bytes (one per sample, oldest first) */
+/* Every frame: this header, then payload bytes (oldest first). Payload size depends on fmt:
+ * PHASE8/IQ44 = n bytes, PH8X2 = n*2 + IQP_PH8X2_PRELUDE bytes (when n > 0), IQ8X4 = n*8 bytes. */
 struct iqp_frame_hdr {
     uint32_t magic;     /* IQP_MAGIC */
     uint16_t seq;       /* frame counter, wraps */
@@ -65,6 +66,19 @@ struct iqp_frame_hdr {
                            receiver paused (the stock radio stops it for whole milliseconds).
                            The receiving end keeps its timing with fm_cvbs_skip(). */
 };
+
+static inline uint32_t iqp_payload_bytes(uint8_t fmt, uint16_t n)
+{
+    const uint32_t f = fmt & IQP_FMT_MASK;
+    if (f == IQP_FMT_IQ8X4) return (uint32_t)n * 8u;
+    if (f == IQP_FMT_PH8X2) return n ? (uint32_t)n * 2u + 4u : 0u;
+    return (uint32_t)n;
+}
+
+static inline uint32_t iqp_frame_bytes(const struct iqp_frame_hdr *h)
+{
+    return (uint32_t)sizeof(*h) + iqp_payload_bytes(h->fmt, h->n);
+}
 
 /* ---- Hook commands for the packed stream (binary USB protocol of s2_ap_hook.c) ----
  *

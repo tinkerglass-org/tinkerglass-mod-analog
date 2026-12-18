@@ -42,6 +42,7 @@
 #define RADIO_MAX 5969
 #define POLL_MS 250
 #define CHANNELS_ENTRY "analog.0"   /* mod.json's first menu entry: Analog Channel */
+#define DVR_ENTRY      "analog.2"   /* mod.json's third menu entry (hidden): DVR recovery prompt */
 
 /* As in view/scan.c */
 #define NBANDS 11
@@ -121,12 +122,13 @@ static void band_step(int *b, int *c, int dir)
 #define C_PENDING  0xffffb020u
 #define C_GOOD     0xff3ec46du
 
-enum { T_SEARCH, T_BAND, T_CHANNEL, T_FREQ, T_SIGNAL };
+enum { T_SEARCH, T_BAND, T_CHANNEL, T_DVR, T_FREQ, T_SIGNAL };
 
 typedef struct {
     int band, channel;             /* what Band and Channel show */
     int tuned_band, tuned_channel; /* what the radio is on */
     int link, video, sync, signal_db, has_status;
+    int dvr_cap, dvr_secs;
     char standard[8];
     int armed;
 } state_t;
@@ -175,6 +177,8 @@ static void load_status(state_t *s)
     s->video = kv_int(t, "video", 0);
     s->sync = kv_int(t, "sync", 0);
     s->signal_db = kv_int(t, "signal_db", -120);
+    s->dvr_cap = kv_int(t, "dvr_cap", 0);
+    s->dvr_secs = kv_int(t, "dvr_secs", 0);
     const char *st = kv_find(t, "standard");
     snprintf(s->standard, sizeof s->standard, "%.*s", st ? (int)strcspn(st, "\n") : 0, st ? st : "");
     char p[TGC_PATH_MAX];
@@ -254,6 +258,16 @@ static int search(void)
     return 0;
 }
 
+/* Prepare the DVR recovery launch request while quickbar is open; publish after tg_ui_close()
+ * so dvr_prompt does not contend for popup.lock. */
+static int prepare_dvr(char *path, size_t n)
+{
+    char prefix[TGC_PATH_MAX];
+    static const char req[] = DVR_ENTRY " --manual\n";
+    tgc_join(prefix, sizeof prefix, TG_PATH_RUN, TG_FILE_LAUNCH);
+    return tg_request_prepare(prefix, "quickbar", req, sizeof req - 1, path, n);
+}
+
 /* ---- drawing ------------------------------------------------------------------ */
 
 /* a small filled triangle, pointing up (dir -1) or down (1), centred on cx with its flat side at y */
@@ -274,12 +288,18 @@ static void bars(tg_ui *ui, int x, int y, int level, uint32_t on)
     }
 }
 
-static int tile_x(int i) { return BAR_X + PAD + i * (TILE_W + GAP) + (i >= T_FREQ ? SEP : 0); }
+static int bar_w(int has_dvr) { const int n = has_dvr ? 6 : 5; return n * TILE_W + (n - 1) * GAP + SEP + 2 * PAD; }
+static int bar_x(int has_dvr) { return (TG_UI_W - bar_w(has_dvr)) / 2; }
+static int tile_slot(int i, int has_dvr) { return !has_dvr && i > T_CHANNEL ? i - 1 : i; }
+static int tile_x(int i, int has_dvr) {
+    const int s = tile_slot(i, has_dvr);
+    return bar_x(has_dvr) + PAD + s * (TILE_W + GAP) + (i >= T_FREQ ? SEP : 0);
+}
 
-static void tile(tg_ui *ui, int i, int focused, const char *caption, const char *value, const char *unit,
+static void tile(tg_ui *ui, int i, int has_dvr, int focused, const char *caption, const char *value, const char *unit,
                  uint32_t value_color, int arrows, int shift, uint32_t fill)
 {
-    const int x = tile_x(i), y = BAR_Y + PAD;
+    const int x = tile_x(i, has_dvr), y = BAR_Y + PAD;
     tg_ui_rect(ui, x, y, TILE_W, TILE_H, 18, fill ? fill : focused ? C_TILE_ON : C_TILE);
     if (focused) tg_ui_outline(ui, x, y, TILE_W, TILE_H, 18, 3, C_FOCUS);
     const int cw = tg_ui_text_width(ui, TG_FONT_SMALL, caption);
@@ -297,13 +317,14 @@ static void tile(tg_ui *ui, int i, int focused, const char *caption, const char 
     }
 }
 
-static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note, const char *apply_note)
+static void draw(tg_ui *ui, const state_t *s, int has_dvr, int focus, const char *search_note, const char *apply_note)
 {
+    const int bx = bar_x(has_dvr), bw = bar_w(has_dvr);
     uint32_t *px = tg_ui_pixels(ui);
-    for (int y = BAR_Y; y < BAR_Y + BAR_H; y++) memset(px + (size_t)y * TG_UI_W + BAR_X, 0, BAR_W * 4);
-    tg_ui_rect(ui, BAR_X, BAR_Y, BAR_W, BAR_H, 28, C_BAR);
-    tg_ui_outline(ui, BAR_X, BAR_Y, BAR_W, BAR_H, 28, 1, C_BAR_EDGE);
-    const int sep = tile_x(T_FREQ) - SEP / 2 - GAP / 2;
+    for (int y = BAR_Y; y < BAR_Y + BAR_H; y++) memset(px + (size_t)y * TG_UI_W + bx, 0, (size_t)bw * 4);
+    tg_ui_rect(ui, bx, BAR_Y, bw, BAR_H, 28, C_BAR);
+    tg_ui_outline(ui, bx, BAR_Y, bw, BAR_H, 28, 1, C_BAR_EDGE);
+    const int sep = tile_x(T_FREQ, has_dvr) - SEP / 2 - GAP / 2;
     tg_ui_rect(ui, sep - 1, BAR_Y + PAD + 18, 2, TILE_H - 36, 1, C_BAR_EDGE);
 
     const int pending = s->band != s->tuned_band || s->channel != s->tuned_channel;
@@ -311,22 +332,29 @@ static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note
     snprintf(band, sizeof band, "%c", LETTER[s->band]);
     snprintf(ch, sizeof ch, "%d", s->channel + 1);
     snprintf(fr, sizeof fr, "%d", MHZ[s->band][s->channel]);
-    tile(ui, T_SEARCH, focus == T_SEARCH, "SEARCH", search_note ? search_note : "Scan", NULL,
+    tile(ui, T_SEARCH, has_dvr, focus == T_SEARCH, "SEARCH", search_note ? search_note : "Scan", NULL,
          search_note ? C_PENDING : C_VALUE, 0, 0, 0);
-    tile(ui, T_BAND, focus == T_BAND, "BAND", band, NULL, pending ? C_PENDING : C_VALUE, focus == T_BAND, 0, 0);
-    tile(ui, T_CHANNEL, focus == T_CHANNEL, "CHANNEL", ch, NULL, pending ? C_PENDING : C_VALUE, focus == T_CHANNEL, 0, 0);
+    tile(ui, T_BAND, has_dvr, focus == T_BAND, "BAND", band, NULL, pending ? C_PENDING : C_VALUE, focus == T_BAND, 0, 0);
+    tile(ui, T_CHANNEL, has_dvr, focus == T_CHANNEL, "CHANNEL", ch, NULL, pending ? C_PENDING : C_VALUE, focus == T_CHANNEL, 0, 0);
+    if (has_dvr) {
+        char dv[16];
+        if (s->dvr_cap <= 0) snprintf(dv, sizeof dv, "Off");
+        else if (s->dvr_secs > 0) snprintf(dv, sizeof dv, "%d s", s->dvr_secs);
+        else snprintf(dv, sizeof dv, "--");
+        tile(ui, T_DVR, has_dvr, focus == T_DVR, "DVR", dv, NULL, s->dvr_cap > 0 && s->dvr_secs > 0 ? C_VALUE : C_DIM, 0, 0, 0);
+    }
     /* what OK would tune, or what the last OK did */
-    if (apply_note) tile(ui, T_FREQ, 0, "FREQUENCY", apply_note, NULL, C_PENDING, 0, 0, 0);
-    else tile(ui, T_FREQ, 0, pending ? "OK TO TUNE" : "FREQUENCY", fr, "MHz", pending ? C_PENDING : C_VALUE, 0, 0, 0);
+    if (apply_note) tile(ui, T_FREQ, has_dvr, 0, "FREQUENCY", apply_note, NULL, C_PENDING, 0, 0, 0);
+    else tile(ui, T_FREQ, has_dvr, 0, pending ? "OK TO TUNE" : "FREQUENCY", fr, "MHz", pending ? C_PENDING : C_VALUE, 0, 0, 0);
     /* the signal: its level, and green with a picture, amber with a carrier only */
     char sig[16], cap[32];
     const uint32_t col = s->video ? C_GOOD : s->link ? C_PENDING : C_DIM;
     if (s->has_status && s->link) snprintf(sig, sizeof sig, "%d", s->signal_db);
     else snprintf(sig, sizeof sig, "--");
     snprintf(cap, sizeof cap, s->has_status && s->link && s->standard[0] ? "SIGNAL · %s" : "SIGNAL", s->standard);
-    tile(ui, T_SIGNAL, 0, cap, sig, s->has_status && s->link ? "dB" : NULL, s->link ? C_VALUE : C_DIM, 0, 56, 0);
+    tile(ui, T_SIGNAL, has_dvr, 0, cap, sig, s->has_status && s->link ? "dB" : NULL, s->link ? C_VALUE : C_DIM, 0, 56, 0);
     const int level = !s->link ? 0 : s->sync >= 90 ? 5 : s->sync >= 70 ? 4 : s->sync >= 45 ? 3 : s->sync >= 20 ? 2 : 1;
-    bars(ui, tile_x(T_SIGNAL) + 16, BAR_Y + PAD + TILE_H - BARS_LIFT, level, col);
+    bars(ui, tile_x(T_SIGNAL, has_dvr) + 16, BAR_Y + PAD + TILE_H - BARS_LIFT, level, col);
     tg_ui_present(ui);
 }
 
@@ -339,19 +367,21 @@ int main(void)
     tgc_join(g_status, sizeof g_status, g_dir, "analog.status");
     tgc_join(g_cmd, sizeof g_cmd, g_dir, "analog.cmd");
 
-    tg_ui *ui = tg_ui_open_popup_at("analog", BAR_X, BAR_Y, BAR_W, BAR_H);
-    if (!ui) return 1;
-    tg_ui_key_sounds(ui);
-    tg_ui_key_sound(ui, TG_UI_UP);      /* the push that opened the bar */
     state_t s = { 0 };
     load_conf(&s);
     load_status(&s);
+    const int has_dvr = 1;
+    tg_ui *ui = tg_ui_open_popup_at("analog", bar_x(has_dvr), BAR_Y, bar_w(has_dvr), BAR_H);
+    if (!ui) return 1;
+    tg_ui_key_sounds(ui);
+    tg_ui_key_sound(ui, TG_UI_UP);      /* the push that opened the bar */
     if (!tunable(s.band, s.channel))     /* an old conf: offer one the radio takes */
         band_step(&s.band, &s.channel, band_usable(s.band) ? 0 : 1);
     int focus = T_BAND;
     int64_t last_key = tgc_mono_ms(), search_armed = 0;
     const char *search_note = NULL, *apply_note = NULL;
-    draw(ui, &s, focus, search_note, apply_note);
+    char dvr_req[TG_REQUEST_PATH] = "";
+    draw(ui, &s, has_dvr, focus, search_note, apply_note);
 
     for (;;) {
         const int k = tg_ui_key(ui, POLL_MS);
@@ -366,7 +396,7 @@ int main(void)
         int close_after = 0;
         switch (k) {
         case TG_UI_LEFT: if (focus > T_SEARCH) focus--; break;
-        case TG_UI_RIGHT: if (focus < T_CHANNEL) focus++; break;
+        case TG_UI_RIGHT: if (focus < (has_dvr ? T_DVR : T_CHANNEL)) focus++; break;
         case TG_UI_UP:
         case TG_UI_DOWN: {
             const int dir = k == TG_UI_UP ? 1 : -1;
@@ -381,6 +411,9 @@ int main(void)
                 const int r = search();
                 if (r == 0) close_after = 1;
                 else { search_note = r == -2 ? "Armed" : "Failed"; search_armed = 0; }
+            } else if (focus == T_DVR) {
+                if (prepare_dvr(dvr_req, sizeof dvr_req) == 0) close_after = 1;
+                else { dvr_req[0] = 0; apply_note = "Failed"; }
             } else if (s.band != s.tuned_band || s.channel != s.tuned_channel) {
                 const int r = tune(&s);
                 if (r == 0) { s.tuned_band = s.band; s.tuned_channel = s.channel; }
@@ -391,8 +424,12 @@ int main(void)
         if (close_after) break;
         if (now - last_key > IDLE_MS) break;
         load_status(&s);
-        draw(ui, &s, focus, search_note, apply_note);
+        draw(ui, &s, has_dvr, focus, search_note, apply_note);
     }
     tg_ui_close(ui);
+    if (dvr_req[0]) {
+        if (tg_request_publish(dvr_req) == 0) tgc_log('I', "analog", "quickbar: dvr recovery");
+        else tgc_log('W', "analog", "quickbar: dvr recovery launch failed");
+    }
     return 0;
 }
