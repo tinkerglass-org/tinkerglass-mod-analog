@@ -47,6 +47,14 @@ static void history(int height, unsigned lines) {
 }
 
 int main(void) {
+    const unsigned bins = PERIOD >> DOC_BIN_SH;
+    for (unsigned width = DOC_WIN_MAX; width <= DOC_WIN_MAX + 1; width++) {
+        cvbs_doc_t d = { .period = PERIOD };
+        for (unsigned j = 0; j < width; j++) d.hist[(bins + j - 10) % bins] = 100;
+        cvbs_doc_eval(&d);
+        assert(!!d.mask[0] == (width == DOC_WIN_MAX));
+        assert(d.mask[bins - 1] == d.mask[0]);
+    }
     for (int h = 240; h <= 288; h += 48) {
         dropout_begin(&s, 1, 1, 1);
         stream(h, 0, 1, 540);

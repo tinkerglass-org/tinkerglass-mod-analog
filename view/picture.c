@@ -243,11 +243,8 @@ void picture_begin(scaler_t *s, const field_t *f) {
         s->hist_total = 0; s->luma_sum = 0; s->luma_sum2 = 0;
     }
     if (s->h == f->h && s->lower != f->lower) {
-        /* not filled in yet for this field: white[0] is the last field's, white[1] the one's before.
-         * The two alternate: when this one is lower, the last was upper (white[0]); when this one is upper,
-         * the field before it (white[1]) was lower. Swapped, the one-line-higher OSD test had the wrong sign
-         * and s->osd never became positive, so the text correction was never applied. */
-        const uint16_t *up = s->white[s->lower ? 0 : 1], *low = s->white[s->lower ? 1 : 0];
+        /* s->lower describes white[0], the previous field. white[1] is one field older. */
+        const uint16_t *up = s->white[s->lower ? 1 : 0], *low = s->white[s->lower ? 0 : 1];
         unsigned same = 0, higher = 0;
         for (int l = 1; l < f->h; l++) {
             same += (unsigned)(low[l] > up[l] ? low[l] - up[l] : up[l] - low[l]);

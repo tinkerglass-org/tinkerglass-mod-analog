@@ -49,7 +49,7 @@ void record_start(const tg_host *host) { (void)host; }
 int record_runs(void) { return 0; }
 int record_press(int trigger, int long_press) { (void)trigger; (void)long_press; return 0; }
 void record_step(int analog, const char *status) { (void)analog; (void)status; }
-int record_wanted(int trigger, int long_press, int running) { (void)trigger; (void)long_press; (void)running; return 0; }
+int record_wanted(int trigger, int long_press, int running) { (void)trigger; (void)long_press; (void)running; return -1; }
 int record_rate(int start, int standard, int idle, int pending, uint32_t num, uint32_t den, uint32_t *to_num, uint32_t *to_den)
 {
     (void)start; (void)standard; (void)idle; (void)pending; (void)num; (void)den; (void)to_num; (void)to_den;

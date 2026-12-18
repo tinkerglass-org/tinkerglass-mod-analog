@@ -509,9 +509,11 @@ static void n3_fix_antennas_schema(void)
     snprintf(path, sizeof path, "%s/analog.conf", TG_PATH_CONFIG);
     f = fopen(path, "rb");
     if (f) {
-        static char b[8192];
-        const size_t n = fread(b, 1, sizeof b - 1, f);
+        static char b[8192 + 4]; /* reserve the four extra bytes in "Two combined" */
+        const size_t n = fread(b, 1, 8192, f);
+        const int complete = feof(f) && !ferror(f);
         fclose(f);
+        if (!complete || memchr(b, 0, n)) return;
         b[n] = 0;
         char *m = strstr(b, "antennas=All four");
         if (m) {

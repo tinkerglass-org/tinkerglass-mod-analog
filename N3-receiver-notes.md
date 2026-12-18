@@ -33,7 +33,8 @@ headroom on the M7 for both ring layouts.
 ## Path alignment
 
 The existing FM8 path detects and handles the 16-byte DUAL format.
-The candidate in `n3_path_align.h` changes the antenna delay table to avoid
+The candidate in [OpenN3Display v0.4.2](https://github.com/nitinbngowda/OpenN3Display/tree/v0.4.2/device/analog-sdr/sdr)
+(`n3_path_align.h`, tested by `test_n3_path_align.c`, both external to this build) changes the antenna delay table to avoid
 that format. Its host test passed. The mode conversion folds the final tap
 into its neighbor, so it only applies to small final taps. Keep the existing
 fallback until the table layout is verified for this firmware and restoration

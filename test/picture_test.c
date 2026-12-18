@@ -240,6 +240,19 @@ static void flat_dark_text(void) {
 }
 
 int main(void) {
+    for (int first = 0; first < 2; first++) {
+        memset(&s, 0, sizeof s);
+        f.h = 288;
+        for (int i = 0; i < 6; i++) {
+            f.lower = first ^ (i & 1);
+            picture_begin(&s, &f);
+            memset(s.white[0], 0, sizeof s.white[0]);
+            s.white[0][70 - f.lower] = 100;
+        }
+        CHECK(s.osd > 0, "shifted text, initial parity %d", first);
+    }
+    memset(&s, 0, sizeof s);
+    memset(&f, 0, sizeof f);
     pictures(PIC_W, PIC_H, 0xfab9dd1du);
     pictures(PIC_WIDE, PIC_H, 0xdc6c90a7u);
     pictures(PIC_2X_W, PIC_2X_H, 0x17661987u);

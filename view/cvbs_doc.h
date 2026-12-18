@@ -69,16 +69,18 @@ static void cvbs_doc_eval(cvbs_doc_t *d)
     uint32_t thr = (total * 8u) / nb + 1u;
     if (thr < DOC_MIN_HITS) thr = DOC_MIN_HITS;
     for (uint32_t b = 0u; b < nb; b++) if (d->mask[b]) d->mask[b]--;
-    for (uint32_t b = 0u; b < nb; b++) {
-        if (d->hist[b] < thr) continue;
-        /* window: from this hot bin to the last hot bin that follows within DOC_GAP */
-        uint32_t e = b, k = b + 1u;
-        for (; k < nb && k <= e + DOC_GAP; k++) if (d->hist[k] >= thr) e = k;
-        if (e - b + 1u <= DOC_WIN_MAX) {
-            const uint32_t s0 = (b >= DOC_PAD) ? b - DOC_PAD : 0u;
-            const uint32_t e0 = (e + DOC_PAD < nb) ? e + DOC_PAD : nb - 1u;
-            for (uint32_t j = s0; j <= e0; j++) d->mask[j] = DOC_HOLD;
-        }
+    /* Start after a cold gap so a cluster across phase zero is measured once. */
+    uint32_t start = 0u, cold = 0u;
+    while (start < nb && cold < DOC_GAP)
+        cold = d->hist[start++] < thr ? cold + 1u : 0u;
+    for (uint32_t b = start; cold == DOC_GAP && b < start + nb; b++) {
+        if (d->hist[b % nb] < thr) continue;
+        uint32_t e = b;
+        for (uint32_t k = b + 1u; k < start + nb && k <= e + DOC_GAP; k++)
+            if (d->hist[k % nb] >= thr) e = k;
+        if (e - b + 1u <= DOC_WIN_MAX)
+            for (uint32_t j = b; j <= e + 2u * DOC_PAD; j++)
+                d->mask[(j + nb - DOC_PAD) % nb] = DOC_HOLD;
         b = e;
     }
     /* the mask as a short list of sample ranges, so that patching costs nothing outside the windows */
