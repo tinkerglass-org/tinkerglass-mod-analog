@@ -231,7 +231,7 @@ static void *scaler(void *arg) {
         if (chase) b = screen_front();
         uint8_t *db = NULL;
         int dxo = 0, dyo = 0;
-        if (!chase && dvr_active()) {
+        if (dvr_active()) {
             db = dvr_frame_begin();
             if (db) {
                 dxo = ((int)DVR_HW_W - g_width) / 2 & ~1;
@@ -841,8 +841,8 @@ static void status(int mhz) {
     const int battery = hud_battery_known();
     { radio_stats_t rs; radio_stats(&rs); __atomic_store_n(&g_ch0_att_db10, rs.ch0_att_db10, __ATOMIC_RELAXED); }
     __atomic_store_n(&g_video, video, __ATOMIC_RELAXED);
-    int dvr_rec = 0, dvr_err = 0; unsigned dvr_sec = 0, dvr_fr = 0; const char *dvr_file = "";
-    dvr_status(&dvr_rec, &dvr_sec, &dvr_fr, &dvr_file, &dvr_err);
+    int dvr_rec = 0, dvr_err = 0; unsigned dvr_sec = 0, dvr_fr = 0; char dvr_file[256] = "";
+    dvr_status(&dvr_rec, &dvr_sec, &dvr_fr, dvr_file, sizeof dvr_file, &dvr_err);
     char dd[320]; dvr_debug(dd, sizeof dd);
     snprintf(t, sizeof t, "state=viewing\nlink=%d\nvideo=%d\nnoise=%u\nsync=%u\nlines=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\nhud_battery=%d\n"
              "recording=%d\ndvr_sec=%u\ndvr_frames=%u\ndvr_file=%s\ndvr_err=%d\ndvr_stats=%s\n",

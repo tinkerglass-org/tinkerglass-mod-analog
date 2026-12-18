@@ -24,7 +24,7 @@ void dvr_poll_command(void);           /* consume <analog dir>/record.cmd: "reco
 uint8_t *dvr_frame_begin(void);
 void dvr_frame_commit(uint64_t t_us);
 void dvr_frame_abort(void);
-void dvr_status(int *recording, unsigned *secs, unsigned *frames, const char **file, int *err);
+void dvr_status(int *recording, unsigned *secs, unsigned *frames, char *file, size_t cap, int *err);
 void dvr_shutdown(void);               /* stop recording, save the clip, join the worker */
 void dvr_debug(char *out, size_t n);   /* timing/drop counters for status and logs */
 

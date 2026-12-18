@@ -19,6 +19,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/fs.h>
 #include <pthread.h>
 #include <poll.h>
 #include <signal.h>
@@ -49,7 +50,9 @@ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  cv = PTHREAD_COND_INITIALIZER;
 static struct { uint8_t *nv12; uint64_t t_us; } g_slot[SLOTS];
 static uint32_t g_wr, g_running, g_done;
-static int g_want, g_active, g_quit, g_err;
+static _Atomic int g_want, g_active, g_quit;
+static int g_err, g_started;
+static pthread_t g_worker;
 static uint64_t g_start_us;
 static int g_ffd = -1;
 static pid_t g_pid = -1;
@@ -63,8 +66,9 @@ static char g_dir[160], g_fifo[256], g_h264[256], g_cfg[256], g_log[256];
 static int dir_probe(const char *d)
 {
     char t[240];
-    snprintf(t, sizeof t, "%s/.tg_probe", d);
-    const int fd = open(t, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    const int n = snprintf(t, sizeof t, "%s/.tg_probe.XXXXXX", d);
+    if (n < 0 || (size_t)n >= sizeof t) return 0;
+    const int fd = mkstemp(t);
     if (fd < 0) return 0;
     close(fd);
     unlink(t);
@@ -92,7 +96,6 @@ static void pick_dir(void)
     /* The encoder's live H.264 spool stays on local ext4: the SD card is mounted dirsync, and syncing
      * every encoder write there throttled 1080p recording from 60 to ~42 fps. Only the finished MP4
      * goes to the SD card (and the spool is unlinked after muxing). */
-    snprintf(g_h264, sizeof g_h264, "%s/hw_live.h264", DVR_LOCAL);
     snprintf(g_cfg, sizeof g_cfg, "%s/hw_venc.json", DVR_LOCAL);
     snprintf(g_log, sizeof g_log, "%s/hw_venc.log", DVR_LOCAL);
 }
@@ -122,15 +125,15 @@ static void cond_wait_ms(unsigned ms)
     pthread_cond_timedwait(&cv, &mu, &ts);
 }
 
-int dvr_active(void) { return __atomic_load_n(&g_active, __ATOMIC_ACQUIRE); }
+int dvr_active(void) { return g_active; }
 
-void dvr_status(int *recording, unsigned *secs, unsigned *frames, const char **file, int *err)
+void dvr_status(int *recording, unsigned *secs, unsigned *frames, char *file, size_t cap, int *err)
 {
     pthread_mutex_lock(&mu);
     if (recording) *recording = g_active;
     if (secs) { const uint64_t t = now_us(); *secs = (g_active && g_start_us && t > g_start_us) ? (unsigned)((t - g_start_us) / 1000000u) : 0; }
     if (frames) *frames = g_nframes;
-    if (file) *file = g_out;
+    if (file && cap) snprintf(file, cap, "%s", g_out);
     if (err) *err = g_err;
     pthread_mutex_unlock(&mu);
 }
@@ -140,10 +143,10 @@ static int g_fill_busy;
 
 uint8_t *dvr_frame_begin(void)
 {
-    if (!__atomic_load_n(&g_active, __ATOMIC_ACQUIRE)) return NULL;
+    if (!g_active) return NULL;
     __atomic_fetch_add(&g_st_sub, 1u, __ATOMIC_RELAXED);
     pthread_mutex_lock(&mu);
-    if (!g_active || g_fill_busy || g_wr - g_done >= SLOTS) {
+    if (!g_active || !g_want || g_fill_busy || g_wr - g_done >= SLOTS) {
         __atomic_fetch_add(&g_st_drop, 1u, __ATOMIC_RELAXED);
         pthread_mutex_unlock(&mu);
         return NULL;
@@ -158,6 +161,7 @@ void dvr_frame_abort(void)
 {
     pthread_mutex_lock(&mu);
     g_fill_busy = 0;
+    pthread_cond_broadcast(&cv);
     pthread_mutex_unlock(&mu);
 }
 
@@ -167,7 +171,8 @@ void dvr_frame_commit(uint64_t t_us)
     if (g_fill_busy) {
         const uint32_t idx = g_fill_idx;
         g_fill_busy = 0;
-        if (g_active) {
+        pthread_cond_broadcast(&cv);
+        if (g_active && g_want) {
             g_slot[idx].t_us = t_us;
             g_wr++;
             pthread_cond_broadcast(&cv);
@@ -181,7 +186,11 @@ static int media_start(int *err, char *errmsg, size_t n)
     pick_dir();
     mkdir(DVR_LOCAL, 0775);
     unlink(g_fifo);
-    unlink(g_h264);
+    /* A failed or interrupted mux must survive the next recording. */
+    snprintf(g_h264, sizeof g_h264, "%s/recovery-XXXXXX.h264", DVR_LOCAL);
+    const int spool = mkstemps(g_h264, 5);
+    if (spool < 0) { *err = 1; snprintf(errmsg, n, "spool"); return -1; }
+    close(spool);
     if (mkfifo(g_fifo, 0666) != 0) { *err = 1; snprintf(errmsg, n, "mkfifo"); return -1; }
     char cfg[1024];
     const int cn = snprintf(cfg, sizeof cfg,
@@ -244,7 +253,7 @@ static int media_write(const uint8_t *nv12)
             struct pollfd p = { g_ffd, POLLOUT, 0 };
             const int pr = poll(&p, 1, 100);
             if (pr < 0 && errno != EINTR) { __atomic_fetch_add(&g_st_wrerr, 1u, __ATOMIC_RELAXED); return -1; }
-            if (pr == 0 && (__atomic_load_n(&g_quit, __ATOMIC_ACQUIRE) || !__atomic_load_n(&g_want, __ATOMIC_RELAXED))) return -1;
+            if (pr == 0 && (g_quit || !g_want)) return 1; /* cancelled */
             if (pr > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL))) { __atomic_fetch_add(&g_st_wrerr, 1u, __ATOMIC_RELAXED); return -1; }
             continue;
         }
@@ -256,8 +265,9 @@ static int media_write(const uint8_t *nv12)
 
 static int mp4_read_cb(void *ctx, dvr_u8 *buf, dvr_u32 len)
 {
-    const ssize_t r = read(*(int *)ctx, buf, len);
-    return r > 0 ? (int)r : 0;
+    ssize_t r;
+    do r = read(*(int *)ctx, buf, len); while (r < 0 && errno == EINTR);
+    return (int)r;
 }
 
 static int mp4_write_cb(void *ctx, const dvr_u8 *buf, dvr_u32 len)
@@ -277,18 +287,19 @@ static int mp4_seek_cb(void *ctx, dvr_u32 off, int from_end)
     return lseek(*(int *)ctx, (off_t)off, from_end ? SEEK_END : SEEK_SET) < 0 ? -1 : 0;
 }
 
-static int open_clip(char *path, size_t n)
+/* Publish only complete clips. Another writer may claim the same number. */
+static int publish_clip(const char *part, char *path, size_t n)
 {
     for (unsigned num = 1; num <= 9999u; num++) {
-        snprintf(path, n, "%s/Analog_%04u.mp4", g_dir, num);
-        const int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0664);
-        if (fd >= 0) return fd;
-        if (errno == EACCES || errno == EROFS || errno == ENOSPC) break;
+        const int len = snprintf(path, n, "%s/Analog_%04u.mp4", g_dir, num);
+        if (len < 0 || (size_t)len >= n) break;
+        if (syscall(SYS_renameat2, AT_FDCWD, part, AT_FDCWD, path, RENAME_NOREPLACE) == 0) return 1;
+        if (errno != EEXIST) break;
     }
-    return -1;
+    return 0;
 }
 
-static void media_stop(int *err, char *errmsg, size_t en)
+static void media_stop(int *err, char *errmsg, size_t en, char *path, size_t cap)
 {
     if (g_ffd >= 0) { close(g_ffd); g_ffd = -1; }
     if (g_pid > 0) {
@@ -309,24 +320,25 @@ static void media_stop(int *err, char *errmsg, size_t en)
     uint32_t fps = (nf > 4u && dt_us > 250000u) ? (uint32_t)(((uint64_t)nf * 1000000u + (dt_us >> 1)) / dt_us) : 60u;
     if (fps < 15u) fps = 15u;
     if (fps > 60u) fps = 60u;
-    if (nf == 0u) { unlink(g_h264); *err = 1; snprintf(errmsg, en, "no frames"); return; }
+    if (nf == 0u) { *err = 1; snprintf(errmsg, en, "no frames"); return; }
     const int ifd = open(g_h264, O_RDONLY);
     if (ifd < 0) { *err = 1; snprintf(errmsg, en, "no h264 output"); return; }
-    char path[260];
-    const int ofd = open_clip(path, sizeof path);
-    if (ofd < 0) { close(ifd); unlink(g_h264); *err = 1; snprintf(errmsg, en, "cannot create mp4"); return; }
+    char part[256];
+    snprintf(part, sizeof part, "%s/.Analog_XXXXXX.part", g_dir);
+    const int ofd = mkstemps(part, 5);
+    if (ofd < 0) { close(ifd); *err = 1; snprintf(errmsg, en, "cannot create mp4"); return; }
     int in_fd = ifd, out_fd = ofd;
     const dvr_mp4_io_t io_in = { mp4_read_cb, NULL, NULL, &in_fd };
     const dvr_mp4_io_t io_out = { NULL, mp4_write_cb, mp4_seek_cb, &out_fd };
     const dvr_u32 muxed = dvr_mux_h264_to_mp4_vfr(&io_in, &io_out, DVR_HW_W, DVR_HW_H, fps,
                                                   g_dt_ms, nf, g_nal, (dvr_u32)sizeof g_nal, g_idx, MAX_FRAMES);
-    close(ofd);
+    const int synced = muxed && fsync(ofd) == 0;
+    const int closed = close(ofd) == 0;
     close(ifd);
-    if (muxed > 0u) {
+    if (synced && closed && publish_clip(part, path, cap)) {
         unlink(g_h264);
-        snprintf(g_out, sizeof g_out, "%s", path);
     } else {
-        unlink(path);
+        unlink(part);
         *err = 1;
         snprintf(errmsg, en, "mp4 mux failed");
     }
@@ -340,11 +352,11 @@ static void *worker_run(void *arg)
     uint64_t prev_t_us = 0;
     for (;;) {
         pthread_mutex_lock(&mu);
-        while (!g_quit && g_want == g_active) pthread_cond_wait(&cv, &mu);
+        while (!g_quit && (g_want == g_active || g_fill_busy)) pthread_cond_wait(&cv, &mu);
         if (g_quit && !g_active) { pthread_mutex_unlock(&mu); break; }
         if (g_want && !g_active) {
             int err = 0; char em[120] = "";
-            g_err = 0; g_nframes = 0; g_out[0] = 0; g_wr = g_running = g_done = 0; g_fill_busy = 0; prev_t_us = 0;
+            g_err = 0; g_nframes = 0; g_out[0] = 0; g_wr = g_running = g_done = 0; prev_t_us = 0;
             g_st_sub = g_st_drop = g_st_eagain = g_st_part = g_st_wrerr = 0u;
             g_st_wr_us = g_st_wr_max = g_st_wait_us = g_st_wait_max = 0u;
             pthread_mutex_unlock(&mu);
@@ -357,7 +369,6 @@ static void *worker_run(void *arg)
             pthread_mutex_lock(&mu);
             g_active = 1; g_start_us = now_us();
             pthread_mutex_unlock(&mu);
-            __atomic_store_n(&g_active, 1, __ATOMIC_RELEASE);
         }
         /* recording loop */
         for (;;) {
@@ -382,7 +393,8 @@ static void *worker_run(void *arg)
             __atomic_fetch_add(&g_st_wr_us, td, __ATOMIC_RELAXED);
             uint64_t om = __atomic_load_n(&g_st_wr_max, __ATOMIC_RELAXED);
             while (td > om && !__atomic_compare_exchange_n(&g_st_wr_max, &om, td, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
-            if (wr != 0) {
+            if (wr > 0) break;
+            if (wr < 0) {
                 pthread_mutex_lock(&mu); g_want = 0; g_err = 1; pthread_mutex_unlock(&mu);
                 break;
             }
@@ -406,53 +418,58 @@ static void *worker_run(void *arg)
         g_running = g_done = g_wr;
         pthread_mutex_unlock(&mu);
         int err = 0; char em[120] = "";
-        media_stop(&err, em, sizeof em);
+        char path[sizeof g_out] = "";
+        media_stop(&err, em, sizeof em, path, sizeof path);
+
         pthread_mutex_lock(&mu);
         if (err) g_err = err;
-        g_active = 0; g_want = 0;
+        snprintf(g_out, sizeof g_out, "%s", err ? g_h264 : path);
+        g_active = 0;
         pthread_mutex_unlock(&mu);
-        __atomic_store_n(&g_active, 0, __ATOMIC_RELEASE);
         if (g_quit) break;
     }
     return NULL;
 }
 
-static void ensure_thread_locked(void)
+static int ensure_thread_locked(void)
 {
-    static int started;
-    if (started) return;
-    started = 1;
-    pick_dir();
+    if (g_quit) return 0;
+    if (g_started) return 1;
     for (int i = 0; i < SLOTS; i++) {
         if (!g_slot[i].nv12) {
             g_slot[i].nv12 = malloc(DVR_HW_NV12_BYTES);
-            if (g_slot[i].nv12) {
-                memset(g_slot[i].nv12, 16, (size_t)DVR_HW_W * DVR_HW_H);
-                memset(g_slot[i].nv12 + (size_t)DVR_HW_W * DVR_HW_H, 128, (size_t)DVR_HW_W * DVR_HW_H / 2u);
-            }
+            if (!g_slot[i].nv12) goto fail;
+            memset(g_slot[i].nv12, 16, (size_t)DVR_HW_W * DVR_HW_H);
+            memset(g_slot[i].nv12 + (size_t)DVR_HW_W * DVR_HW_H, 128, (size_t)DVR_HW_W * DVR_HW_H / 2u);
         }
     }
-    /* Keep the DVR worker and the encoder it forks off the real-time scheduler. A FIFO worker made the
-     * encoder child (and its HAL threads) inherit RT priority; with the viewer's own FIFO threads that
-     * could leave all four cores to RT work and starve ADB/USB/kernel threads. Normal policy with a small
-     * CFS weight boost lets it keep up without ever starving the system. */
     pthread_attr_t at;
-    pthread_attr_init(&at);
+    if (pthread_attr_init(&at) != 0) goto fail;
     pthread_attr_setinheritsched(&at, PTHREAD_EXPLICIT_SCHED);
-    /* The worker itself may run at the viewer's FIFO level so the encoder is fed on time; the forked
-     * encoder explicitly resets to SCHED_OTHER before exec, so only this one mostly-blocked RT thread is added. */
     pthread_attr_setschedpolicy(&at, SCHED_FIFO);
-    { struct sched_param sp = { .sched_priority = 5 }; pthread_attr_setschedparam(&at, &sp); }
-    pthread_t th;
-    if (pthread_create(&th, &at, worker_run, NULL) == 0) pthread_detach(th);
+    struct sched_param sp = { .sched_priority = 5 };
+    pthread_attr_setschedparam(&at, &sp);
+    int rc = pthread_create(&g_worker, &at, worker_run, NULL);
+    if (rc == EPERM) {
+        pthread_attr_setschedpolicy(&at, SCHED_OTHER);
+        sp.sched_priority = 0;
+        pthread_attr_setschedparam(&at, &sp);
+        rc = pthread_create(&g_worker, &at, worker_run, NULL);
+    }
     pthread_attr_destroy(&at);
+    if (rc) goto fail;
+    g_started = 1;
+    return 1;
+fail:
+    g_err = 1;
+    g_want = 0;
+    return 0;
 }
 
 void dvr_toggle(void)
 {
     pthread_mutex_lock(&mu);
-    ensure_thread_locked();
-    g_want = !g_want;
+    if (ensure_thread_locked()) g_want = !g_want;
     pthread_cond_broadcast(&cv);
     pthread_mutex_unlock(&mu);
 }
@@ -474,8 +491,7 @@ void dvr_poll_command(void)
         else if (!strcmp(l, "record on") || !strcmp(l, "record off")) {
             const int on = !strcmp(l, "record on");
             pthread_mutex_lock(&mu);
-            ensure_thread_locked();
-            g_want = on;
+            if (!on || ensure_thread_locked()) g_want = on;
             pthread_cond_broadcast(&cv);
             pthread_mutex_unlock(&mu);
         }
@@ -484,17 +500,14 @@ void dvr_poll_command(void)
 
 void dvr_shutdown(void)
 {
-    /* the worker thread is detached; ask it to finish and give it time to stop/mux */
     pthread_mutex_lock(&mu);
-    const int was = g_active || g_want;
+    const int join = g_started;
+    g_started = 0;
     g_quit = 1;
     g_want = 0;
     pthread_cond_broadcast(&cv);
     pthread_mutex_unlock(&mu);
-    if (was) {
-        for (int i = 0; i < 200 && __atomic_load_n(&g_active, __ATOMIC_ACQUIRE); i++) usleep(10000);
-        usleep(300000);
-    }
+    if (join) pthread_join(g_worker, NULL);
 }
 
 void dvr_debug(char *out, size_t n)

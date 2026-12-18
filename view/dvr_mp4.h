@@ -135,38 +135,35 @@ static dvr_u32 dvr_mux_h264_to_mp4_vfr(const dvr_mp4_io_t *io_in, const dvr_mp4_
     dvr_u32 rpos = 0u, rlen = 0u;
     dvr_u32 nal_len = 0u;
     int in_nal = 0;
-    int zcnt = 0;
+    dvr_u32 zcnt = 0u;
     int eof = 0;
 
     for (;;) {
         if (rpos >= rlen) {
             int n = io_in->read_fn(io_in->ctx, rbuf, (dvr_u32)sizeof(rbuf));
-            if (n <= 0) { eof = 1; }
+            if (n < 0) return 0u;
+            if (n == 0) { eof = 1; }
             else { rlen = (dvr_u32)n; rpos = 0u; }
         }
         int flush_nal = 0;
-        dvr_u32 drop_z = 0u;
         if (eof) {
             if (in_nal && nal_len > 0u) flush_nal = 1;
         } else {
             dvr_u8 b = rbuf[rpos++];
             if (b == 0u) {
-                zcnt++;
-                if (in_nal && nal_len < nal_cap) nal_buf[nal_len++] = 0u;
-            } else if (b == 1u && zcnt >= 2) {
-                drop_z = (zcnt >= 3) ? 3u : 2u;
-                zcnt = 0;
-                if (in_nal) {
-                    if (nal_len >= drop_z) nal_len -= drop_z;
-                    else nal_len = 0u;
-                    flush_nal = 1;
-                } else {
-                    in_nal = 1;
-                    nal_len = 0u;
-                }
+                /* Defer zeros until we know whether they belong to the start code. */
+                if (zcnt < 0xffffffffu) zcnt++;
+            } else if (b == 1u && zcnt >= 2u) {
+                flush_nal = in_nal;
+                in_nal = 1;
+                zcnt = 0u;
             } else {
-                zcnt = 0;
-                if (in_nal && nal_len < nal_cap) nal_buf[nal_len++] = b;
+                if (in_nal) {
+                    if (zcnt >= nal_cap - nal_len) return 0u;
+                    for (dvr_u32 i = 0; i < zcnt; i++) nal_buf[nal_len++] = 0u;
+                    nal_buf[nal_len++] = b;
+                }
+                zcnt = 0u;
             }
         }
 

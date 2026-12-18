@@ -41,3 +41,9 @@ test("field to picture with NEON", { skip: haveA64 ? false : "needs aarch64-linu
   const r = spawnSync("qemu-aarch64", [bin], { encoding: "utf8", timeout: 600000 });
   assert.equal(r.status, 0, `the C test failed under qemu:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });
+
+test("DVR mux preserves complete slices and rejects overflow and input errors", () => {
+  const exe = join(BIN, "dvr_mux_test");
+  execFileSync("cc", ["-O2", "-Wall", "-Wextra", "-std=gnu11", join(DIR, "dvr_mux_test.c"), "-o", exe]);
+  execFileSync(exe);
+});
