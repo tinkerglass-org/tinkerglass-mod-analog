@@ -410,6 +410,9 @@ static void field_end(uint64_t t_us) {
     g_jumps += V.jumps; g_steps += V.steps; g_lines += lines;
     V.jumps = V.steps = 0;
     V.synced += (unsigned)clear;
+#if TG_TUNE_LAYOUT == 2
+    if (clear) radio_clear_field();
+#endif
     if (!clear || !K.done) K.have = 0;
     if (g_bad == GONE_AFTER) {
         K.r.n = 0;
@@ -685,6 +688,10 @@ static struct { uint32_t min, max, n; uint64_t sum; } g_level;     /* the frames
 static void flight_log(const char *f, ...);
 static void gain_follow(const radio_frame_t *r) {
     const struct iqp_frame_hdr *h = &r->u.h;
+#if TG_TUNE_LAYOUT == 2
+    /* CH0 is controlled in the FM8 hook. The generic gain command drives CH1. */
+    if ((h->fmt & IQP_FMT_MASK) == IQP_FMT_FM8) return;
+#endif
     static int waited;
     if (r->led) {
         g_gain = r->gain;

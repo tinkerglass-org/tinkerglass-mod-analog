@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "radio.h"
 #include "../hook/n3gain.h"
+#include "../hook/n3_agc_step.h"
 #include "headband.h"
 #include "tg_contract.h"
 #include "../gen/tg_analog_contract.h"
@@ -252,7 +253,17 @@ int radio_open(void) {
     return -1;
 }
 
+#if TG_TUNE_LAYOUT == 2
+static uint64_t last_clear_us;
+void radio_clear_field(void) {
+    __atomic_store_n(&last_clear_us, now_us(), __ATOMIC_RELAXED);
+}
+#endif
+
 int radio_tune(int mhz) {
+#if TG_TUNE_LAYOUT == 2
+    __atomic_store_n(&last_clear_us, 0, __ATOMIC_RELAXED);
+#endif
     uint32_t st = 1;
     if (mhz < 5470 || mhz > 5969) return -1;
     if (R.gain_ok && gain_set_idle(R.gain_want) < 0) {     /* tuning opens a window with it */
@@ -554,6 +565,11 @@ void radio_fields(uint32_t run, uint32_t at, uint32_t len16) {
 
 /* A request with what is known of the fields now */
 static req_t with_fields(req_t q) {
+#if TG_TUNE_LAYOUT == 2
+    if ((q.a[3] & IQP_F_CP_FM) &&
+        n3_agc_locked(__atomic_load_n(&last_clear_us, __ATOMIC_RELAXED), now_us()))
+        q.a[3] |= IQP_F_N3_LOCKED;
+#endif
     pthread_mutex_lock(&R.mu);
     const uint32_t at = g_fields.at, len16 = g_fields.run == R.run ? g_fields.len16 : HB_NONE;
     pthread_mutex_unlock(&R.mu);

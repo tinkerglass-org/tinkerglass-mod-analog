@@ -56,12 +56,12 @@ static inline void n3_agc_inband(struct n3_agc *a)
     a->stale++;
 }
 
-static inline int n3_agc_step(struct n3_agc *a, unsigned long long now_us, unsigned pk, int idx, int locked)
+/* Both tables use an increasing logical gain index here. */
+static inline int n3_agc_decide(struct n3_agc *a, unsigned long long now_us, unsigned pk,
+                                int idx, int locked, int max_idx, unsigned up_thr,
+                                unsigned up_cnt, unsigned dn_thr)
 {
     const int cool = now_us >= a->last_step_us + N3_AGC_COOL_US;
-    const unsigned up_thr = (idx <= 6) ? 70u : ((idx == 12) ? 90u : 115u);
-    const unsigned up_cnt = (idx <= 6) ? 8u : 5u;
-    const unsigned dn_thr = (idx >= 13) ? 750u : 850u;
     const unsigned stale = a->stale;
 
     a->stale = stale ? stale - 1u : 0u;
@@ -74,13 +74,31 @@ static inline int n3_agc_step(struct n3_agc *a, unsigned long long now_us, unsig
         a->lo = 0u;
         if (quick && stale) return idx;
         if (++a->hi >= (quick ? 2u : 4u)) return n3_agc_stepped(a, now_us, idx - 1, again);
-    } else if (cool && pk < up_thr && idx < N3_AGC_IDX_MAX) {
+    } else if (cool && pk < up_thr && idx < max_idx) {
         a->hi = 0u;
         if (++a->lo >= up_cnt) return n3_agc_stepped(a, now_us, idx + 1, 0u);
     } else {
         a->hi = a->lo = 0u;
     }
     return idx;
+}
+
+static inline int n3_agc_step(struct n3_agc *a, unsigned long long now_us, unsigned pk, int idx, int locked)
+{
+    const unsigned up_thr = (idx <= 6) ? 70u : ((idx == 12) ? 90u : 115u);
+    const unsigned up_cnt = (idx <= 6) ? 8u : 5u;
+    const unsigned dn_thr = (idx >= 13) ? 750u : 850u;
+    return n3_agc_decide(a, now_us, pk, idx, locked, N3_AGC_IDX_MAX, up_thr, up_cnt, dn_thr);
+}
+
+/* CH0 indices increase with attenuation. Use the contract's envelope thresholds
+ * and keep the learned hot floor when climbing back toward the default. */
+static inline int n3_agc_ch0(struct n3_agc *a, unsigned long long us, unsigned pk,
+                             int idx, int locked, int floor_idx, int last, unsigned lo, unsigned hi)
+{
+    const int gain = last - idx;
+    return last - n3_agc_decide(a, us, pk, gain, locked, last - floor_idx,
+                                lo, gain <= 6 ? 8u : 5u, hi);
 }
 
 #endif /* ANALOG_N3_AGC_STEP_H */

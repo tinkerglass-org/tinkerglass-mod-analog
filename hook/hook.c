@@ -31,6 +31,7 @@
 #if TG_TUNE_LAYOUT == 2
 #include "dcf.h"
 #include "n3_scan_slot.h"
+#include "n3_agc_step.h"
 #endif
 #include "iq_pack_lut.h"
 
@@ -280,7 +281,7 @@ COLD static void n3_ch0_on_tune(void);
 COLD static void n3_ch0_restore(void);
 COLD static void n3_ch0_stream_init(void);
 static int32_t n3_ch0_atten_db10(void);
-COLD static void n3_ch0_frame(uint32_t peak);
+COLD static void n3_ch0_frame(uint32_t peak, int locked);
 #endif
 #if TUNE_LAYOUT == 2
 COLD static void cal_dc_words(int enable);
@@ -1491,7 +1492,7 @@ static uint32_t g_ch0_idx;
 static uint32_t g_ch0_tpl_word;           /* 0x10000 | r25<<8 | r2d; 0 = nothing to patch */
 static uint32_t g_ch0_tpl_pos;
 static uint32_t g_ch0_epoch, g_ch0_frames, g_ch0_sum;
-static uint32_t g_ch0_hold, g_ch0_lo;
+static uint32_t g_ch0_hold;
 static uint32_t g_ch0_retry_tick;
 static int32_t  g_ch0_db10[N3_CH0_TAB_LEN + 2];
 static uint32_t g_ch0_db10_ready;
@@ -1499,8 +1500,7 @@ static uint32_t g_ch0_m_pk;
 static int32_t  g_ch0_m_from, g_ch0_m_to;
 static int32_t  g_ch0_hot;                 /* last index that overloaded; 0 = none */
 static uint32_t g_ch0_hot_epoch;
-static uint32_t g_ch0_h[4], g_ch0_hn;
-static int32_t  g_ch0_h_idx;
+static struct n3_agc g_ch0_agc;
 static uint32_t g_ch0_steps, g_ch0_last_pk, g_ch0_pg, g_ch0_rb;
 #define CH0_EPOCH_FRAMES 128u                /* ~64 ms at 60 fields/s (analog-n3 epoch: 4 fields) */
 #define CH0_HOT_EPOCHS   ((uint32_t)TG_GAIN_AGC_OVERLOAD_S * 1000u / 64u)
@@ -1558,8 +1558,9 @@ COLD static void n3_ch0_agc_reset(void)
 {
     g_ch0_idx = 0u;
     g_ch0_epoch = g_ch0_frames = g_ch0_sum = 0u;
-    g_ch0_hold = g_ch0_lo = 0u;
-    g_ch0_hn = 0u; g_ch0_h_idx = 0;
+    g_ch0_hold = 0u;
+    g_ch0_agc.last_step_us = 0;
+    n3_agc_retune(&g_ch0_agc);
     g_ch0_hot = 0;
     g_ch0_m_pk = 0u;
     g_ch0_db10_ready = 0u;
@@ -1671,7 +1672,7 @@ static int32_t n3_ch0_atten_db10(void)
     return db;
 }
 
-COLD static void n3_ch0_frame(uint32_t peak)
+COLD static void n3_ch0_frame(uint32_t peak, int locked)
 {
     const uint32_t now = XTASK_GET_TICK();
     if (g_ch0_idx == 0u) {
@@ -1690,63 +1691,27 @@ COLD static void n3_ch0_frame(uint32_t peak)
     g_ch0_sum = 0u; g_ch0_frames = 0u;
     g_ch0_epoch++;
     if (g_ch0_tpl_word) n3_ch0_tpl_slice();
-    if (g_ch0_hold) { g_ch0_hold--; return; }
+    if (g_ch0_hold) { g_ch0_hold--; g_ch0_agc.stale = 0u; return; }
     n3_ch0_db10_init();
     n3_ch0_learn(pk);
-    /* agreeing readings only: hot = last two both over hi (act on the lower); quiet = none of the last four
-     * reached lo (act on their highest), as analog-n3 */
-    if (g_ch0_h_idx != (int32_t)g_ch0_idx) { g_ch0_h_idx = (int32_t)g_ch0_idx; g_ch0_hn = 0u; }
-    g_ch0_h[g_ch0_hn & 3u] = pk; g_ch0_hn++;
-    const uint32_t a = g_ch0_h[(g_ch0_hn - 1u) & 3u];
-    const uint32_t b = (g_ch0_hn >= 2u) ? g_ch0_h[(g_ch0_hn - 2u) & 3u] : 0u;
-    uint32_t mx = 0u;
-    for (uint32_t i = 0; i < 4u && i < g_ch0_hn; i++) if (g_ch0_h[i] > mx) mx = g_ch0_h[i];
-    uint32_t p = pk;
-    if (g_ch0_hn >= 2u && a >= TG_GAIN_AGC_PEAK_HI && b >= TG_GAIN_AGC_PEAK_HI) p = a < b ? a : b;
-    else if (g_ch0_hn >= 4u && mx < TG_GAIN_AGC_PEAK_LO) p = mx;
-    else { g_ch0_lo = 0u; return; }
-    const int32_t aim = n3_db10((TG_GAIN_AGC_PEAK_HI + TG_GAIN_AGC_PEAK_LO) / 2u);
-    const int32_t p_db = n3_db10(p ? p : 1u);
-    const int32_t hi_db = n3_db10(TG_GAIN_AGC_PEAK_HI);
-    int32_t ni = (int32_t)g_ch0_idx;
-    if (p >= TG_GAIN_AGC_PEAK_HI) {
-        const int32_t need = p_db - aim;
-        int32_t acc = 0, n = 0;
-        while ((uint32_t)(ni + n) < N3_CH0_MAX_IDX && acc < need) {
-            if (n >= 1 && acc + g_ch0_db10[ni + n] / 2 > need) break;
-            acc += g_ch0_db10[ni + n]; n++;
-        }
-        ni += (n < 1) ? 1 : n;
-        g_ch0_hot = (int32_t)g_ch0_idx;
+    if (pk < TG_GAIN_AGC_PEAK_LO / 4u || g_ch0_epoch - g_ch0_hot_epoch > CH0_HOT_EPOCHS)
+        g_ch0_hot = 0;
+    const int floor_idx = g_ch0_hot ? g_ch0_hot + 1 : (int)N3_CH0_DEFAULT_IDX;
+    const int from = (int)g_ch0_idx;
+    /* Each FM8 frame spans 7680 samples at 15.36 MHz. Count stream time
+     * across pauses. Commit the cooldown only after successful readback. */
+    struct n3_agc next = g_ch0_agc;
+    const int ni = n3_agc_ch0(&next, (unsigned long long)g_ch0_epoch * CH0_EPOCH_FRAMES * 500u,
+                              pk, from, locked, floor_idx, N3_CH0_MAX_IDX,
+                              TG_GAIN_AGC_PEAK_LO, TG_GAIN_AGC_PEAK_HI);
+    if (ni != from && !n3_ch0_apply_idx((uint32_t)ni)) return;
+    g_ch0_agc = next;
+    if (ni == from) return;
+    if (ni > from) {
+        g_ch0_hot = from;
         g_ch0_hot_epoch = g_ch0_epoch;
-        g_ch0_lo = 0u;
-    } else if (p < TG_GAIN_AGC_PEAK_LO) {
-        if (++g_ch0_lo >= 2u) {
-            const int32_t need = aim - p_db;
-            int32_t acc = 0, n = 0;
-            int32_t floor_i = (int32_t)N3_CH0_DEFAULT_IDX;
-            if (g_ch0_hot > 0) {
-                if (p < TG_GAIN_AGC_PEAK_LO / 4u || g_ch0_epoch - g_ch0_hot_epoch > CH0_HOT_EPOCHS) g_ch0_hot = 0;
-                else if (g_ch0_hot + 1 > floor_i) floor_i = g_ch0_hot + 1;
-            }
-            while (ni - n > floor_i) {
-                const int32_t d = g_ch0_db10[ni - n - 1];
-                if (acc + d / 2 > need) break;
-                if (p_db + acc + d > hi_db - 10) break;
-                acc += d; n++;
-            }
-            ni -= n;
-            g_ch0_lo = 0u;
-        }
-    } else {
-        g_ch0_lo = 0u;
     }
-    if (ni > (int32_t)N3_CH0_MAX_IDX) ni = (int32_t)N3_CH0_MAX_IDX;
-    if (ni < (int32_t)N3_CH0_DEFAULT_IDX) ni = (int32_t)N3_CH0_DEFAULT_IDX;
-    if (ni == (int32_t)g_ch0_idx) return;
-    const int32_t from = (int32_t)g_ch0_idx;
-    if (!n3_ch0_apply_idx((uint32_t)ni)) return;   /* chip did not answer: next epoch tries again */
-    g_ch0_m_pk = p; g_ch0_m_from = from; g_ch0_m_to = ni;
+    g_ch0_m_pk = pk; g_ch0_m_from = from; g_ch0_m_to = ni;
     g_ch0_idx = (uint32_t)ni;
     g_ch0_hold = 1u;
 }
@@ -2108,7 +2073,7 @@ COLD static void run_fm8_stream_packed(void *dev, uint32_t a0, uint32_t a1, uint
             cyc_wall += cdone - p_cs;
             const uint32_t o_nb = cp->out_nbytes, o_peak = cp->out_mean_abs;
 #if TG_GAIN_LAYOUT == 2
-            n3_ch0_frame(o_peak);
+            n3_ch0_frame(o_peak, (flags & IQP_F_N3_LOCKED) != 0u);
 #endif
             const uint32_t o_rd = p_rd, o_lost = p_lost, o_buf = p_buf;
             int new_pending = 0;

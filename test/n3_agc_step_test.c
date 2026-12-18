@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../hook/n3_agc_step.h"
+#include "../hook/n3gain.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -30,8 +31,38 @@ static int settle(int inband, int extra_stale, int *steps)
     return idx;
 }
 
+/* N3 CH0 envelope fixture, 128 half-ms frames per decision. */
+static int ch0(struct n3_agc *a, unsigned epoch, unsigned pk, int idx, int locked, int floor_idx)
+{
+    return n3_agc_ch0(a, epoch * 64000ull, pk, idx, locked, floor_idx, N3_CH0_MAX_IDX, 130, 620);
+}
+
+static void test_ch0(void)
+{
+    struct n3_agc a = {0};
+    n3_agc_retune(&a);
+    CHECK(ch0(&a, 1, 700, 4, 0, 4) == 4); /* stale */
+    CHECK(ch0(&a, 2, 700, 4, 0, 4) == 4);
+    n3_agc_retune(&a); /* discard the previous channel's high streak */
+    CHECK(ch0(&a, 3, 700, 4, 0, 4) == 4);
+    CHECK(ch0(&a, 4, 700, 4, 0, 4) == 4);
+    CHECK(ch0(&a, 5, 700, 4, 0, 4) == 5);
+    CHECK(ch0(&a, 6, 300, 5, 1, 5) == 5);
+    CHECK(ch0(&a, 7, 300, 5, 1, 5) == 5);
+    for (unsigned e = 8; e < 45; e++) CHECK(ch0(&a, e, 700, 5, 1, 5) == 5);
+    for (unsigned e = 45; e < 48; e++) CHECK(ch0(&a, e, 700, 5, 1, 5) == 5);
+    CHECK(ch0(&a, 48, 700, 5, 1, 5) == 6);
+    CHECK(ch0(&a, 49, 1200, 6, 1, 6) == 8);
+    for (unsigned e = 50; e < 100; e++) CHECK(ch0(&a, e, 300, 8, 1, 7) == 8);
+    for (unsigned e = 100; e < 105; e++) CHECK(ch0(&a, e, 80, 8, 1, 8) == 8);
+    for (unsigned e = 105; e < 109; e++) CHECK(ch0(&a, e, 80, 8, 1, 7) == 8);
+    CHECK(ch0(&a, 109, 80, 8, 1, 7) == 7);
+    CHECK(ch0(&a, 110, 1500, 31, 0, 4) == 31);
+}
+
 int main(void)
 {
+    test_ch0();
     /* Unlocked fast step-down settles rapidly without waiting 2.5 s per notch. */
     struct n3_agc a;
     memset(&a, 0, sizeof(a));
