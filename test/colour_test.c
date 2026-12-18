@@ -26,12 +26,14 @@ static double gauss(void) {
 
 /* Composite level in IRE at time t: sync, a burst of `burst` x 20 IRE peak, and a flat colour of
  * `chroma` x the burst's amplitude; in PAL, V changes its sign from line to line. */
+static int dropout, steady;
 static double detail;          /* Hz: upright stripes in place of the colour */
 static double composite(double t, double burst, double chroma) {
     const double tf = fmod(t, FIELD), h = fmod(t, LINE), us = h * 1e6, wt = 2 * M_PI * FSC * t;
     if (tf < 3 * LINE) return fmod(tf, LINE / 2) < 27.1e-6 ? -40 : 0;
     if (us < 4.7) return -40;
     const double v = pal && ((long)(t / LINE) & 1) ? -1 : 1;
+    if (us > 5.6 && us < 7.8 && dropout && (long)(t / LINE) % 24 < dropout) return 0;
     if (us > 5.6 && us < 7.8) return pal ? 21.4 * burst * (-cos(wt) - v * sin(wt)) / sqrt(2) : -20 * burst * cos(wt);
     if (tf < 20 * LINE || us < 10.5 || us > 62) return 0;
     if (detail > 0) return 45 + 20 * cos(2 * M_PI * detail * h);
@@ -41,6 +43,7 @@ static double composite(double t, double burst, double chroma) {
 /* The picture of the last FIELDS - WARM fields, 80 pixels in the middle of each row averaged */
 static void run(double burst, double chroma, double sigma, int (*px)[240][3]) {
     fm_cvbs_init(&d, 15360000, 1);
+    d.steady_color = steady;
     static uint8_t buf[4096];
     double phase = 0;
     int field = 0;
@@ -102,6 +105,23 @@ static void colours(void) {
     printf("reference colour %d %d %d, nominal burst: worst tenth %.3f\n", ref[0], ref[1], ref[2], worst_tenth(near_ref, ref));
     CHECK(worst_tenth(near_ref, ref) >= 0.97, "nominal burst: %.3f", worst_tenth(near_ref, ref));
 
+    if (steady) {
+        steady = 0;
+        dropout = 1;
+        run(1, 1.5, 0, px);
+        double before = worst_tenth(near_ref, ref);
+        steady = 1;
+        run(1, 1.5, 0, px);
+        double after = worst_tenth(near_ref, ref);
+        printf("isolated dropouts, share near reference %.3f -> %.3f\n", before, after);
+        CHECK(after > before && after >= 0.97, "short dropout %.3f -> %.3f", before, after);
+        dropout = 14;
+        run(1, 1.5, 0, px);
+        CHECK(worst_tenth(grey, ref) > 0.25, "a lost burst must return to grey");
+        fm_cvbs_skip(&d, 16000);
+        CHECK(!d.ref_lines && !d.ref_age, "a stream gap must forget colour");
+        dropout = 0;
+    }
     static const double weak[] = { 0.55, 0.40, 0.35 };
     for (unsigned i = 0; i < sizeof weak / sizeof *weak; i++) {
         run(weak[i], 1.5, 0.05, px);
@@ -116,6 +136,7 @@ static void colours(void) {
         printf("no burst, phase noise %.2f rad: grey rows, worst tenth %.3f\n", noise[i], w);
         CHECK(w >= 0.97, "no burst, noise %.2f: only %.3f of the rows grey", noise[i], w);
     }
+    steady = 0;
 }
 
 /* How strong upright stripes of `f` Hz come out, against what the camera sent */
@@ -134,6 +155,8 @@ static double stripes(double f) {
 
 int main(void) {
     for (pal = 0; pal < 2; pal++) {
+        colours();
+        steady = 1;
         colours();
         const double s2 = stripes(2e6), s3 = stripes(3e6);
         printf("stripes of 2 MHz come out at %.2f, of 3 MHz at %.2f\n", s2, s3);

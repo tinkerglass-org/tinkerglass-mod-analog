@@ -161,6 +161,9 @@ typedef struct {
     float    burst_prev2_c;    /* ... and the one before it: PAL's burst has the same phase in every second line */
     float    burst_prev2_s;
     int      burst_prev2_valid;
+    int      steady_color;     /* bridge brief burst dropouts after a coherent run */
+    int      ref_lines, ref_age, ref_pal, ref_prev_ok;
+    float    ref_c, ref_s;     /* colour axis in the free-running LO frame */
     float    burst_amp_ema;    /* smoothed burst amplitude for automatic color control */
     int      burst_vote;       /* lines in a row whose burst agreed with the one before (PAL: the one before that; leaky) */
     int      pal_parity;       /* saturating vote: which line parity carries +V */

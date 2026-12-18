@@ -929,6 +929,8 @@ int main(int argc, char **argv) {
     g_height = set.shape == PIC_SHAPE_2X ? PIC_2X_H : PIC_H;
     picture_init(g_width, g_height);
     fm_cvbs_init(&D, RADIO_RATE, 1);
+    settings_picture(&set, 0);
+    D.steady_color = set.preset != PICTURE_CUSTOM;
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
@@ -1003,6 +1005,8 @@ int main(int argc, char **argv) {
             const int wide = set.wide, combine = set.combine, shape = set.shape, cp_off = set.cp_offload;
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
+                settings_picture(&set, g_good >= 30);
+                D.steady_color = set.preset != PICTURE_CUSTOM;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
                 settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
             }

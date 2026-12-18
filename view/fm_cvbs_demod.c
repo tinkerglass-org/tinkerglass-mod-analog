@@ -1325,10 +1325,21 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
                                                                   : (v > 2 ? v - 2 : 0);
         }
         const int accept = plausible && d->burst_vote >= BURST_VOTES;
-        if (accept) {
+        /* Only bridge from an established phase. A PAL burst pair must
+         * describe both sides of the swing before it can update the axis. */
+        if (!d->steady_color || !have_prev || d->ref_pal != is_pal || !d->hsync_locked) {
+            d->ref_lines = d->ref_age = 0;
+            d->ref_pal = is_pal;
+        }
+        const int trustworthy = accept && d->ref_prev_ok && coh >= BURST_COHERENT && (!is_pal || have_prev2);
+        d->ref_prev_ok = plausible;
+        const int hold = !trustworthy && d->ref_lines >= BURST_VOTES && d->ref_age < 3;
+        if (hold) d->ref_age++;
+        else if (!trustworthy) d->ref_lines = d->ref_age = 0;
+        if (accept || hold) {
             if (is_pal) {
                 const float par = (d->line_ctr & 1u) ? -1.0f : 1.0f;
-                if (have_prev) {
+                if (have_prev && !hold) {
                     /* BT.470: the burst's V component has the sign of the V switch,
                      * A = -|A| e^{-j s pi/4} e^{j phi0}, so Im(A * conj(-M)) has the sign s. */
                     const float t = ai * (-mr) - ar * (-mi);
@@ -1347,6 +1358,24 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
                 }
             }
 
+            if (hold) {
+                mr = d->ref_c;
+                mi = d->ref_s;
+            } else if (d->steady_color && trustworthy && d->hsync_locked) {
+                /* Anchor on an actual pair. Never feed predicted lines back
+                 * into either the phase or the automatic gain. */
+                if (!d->ref_lines || mr * d->ref_c + mi * d->ref_s <= 0) {
+                    d->ref_c = mr;
+                    d->ref_s = mi;
+                    d->ref_lines = 1;
+                } else {
+                    d->ref_c += (mr - d->ref_c) * 0.25f;
+                    d->ref_s += (mi - d->ref_s) * 0.25f;
+                    if (d->ref_lines < BURST_VOTES) d->ref_lines++;
+                }
+                d->ref_age = 0;
+            }
+
             /* e^{j phi0} = -M/|M|, back to the line frame: E = e^{j phi0} * conj(Q) */
             const float m2 = mr * mr + mi * mi;
 #if CVBS_NEON
@@ -1357,7 +1386,7 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
             const float mn = m2 > 0 ? __builtin_sqrtf(m2) : 0;
 #endif
             if (d->burst_amp_ema <= 0.0f) d->burst_amp_ema = amp;
-            else                          d->burst_amp_ema += 0.125f * (amp - d->burst_amp_ema);
+            else if (!hold)               d->burst_amp_ema += 0.125f * (amp - d->burst_amp_ema);
             const float inv_m = -1.0f / (mn + 1e-12f);
             const float pr = mr * inv_m, pi_ = mi * inv_m;
             e_c = pr * d->lo_rot_c + pi_ * d->lo_rot_s;
@@ -2361,6 +2390,7 @@ int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
     d->lo_rot_c = 1.0f;
     d->lo_rot_s = 0.0f;
     d->burst_prev_valid = 0;
+    d->ref_lines = d->ref_age = 0;
     d->pal_prev_valid = 0;
     update_fly(d);
     return fields;

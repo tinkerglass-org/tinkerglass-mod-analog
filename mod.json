@@ -187,6 +187,19 @@
       "live": true,
       "help": "The reception HUD's size."
     },
+    "picture_preset": {
+      "type": "enum",
+      "label": "Picture preset",
+      "default": "Custom",
+      "options": [
+        "Custom",
+        "Auto",
+        "Sharp",
+        "Rescue"
+      ],
+      "live": true,
+      "help": "Custom uses your filters. Auto switches between Sharp for a clear signal and Rescue for noise. Sharp avoids blending fields. Rescue smooths still areas and holds lost lines. Presets keep your manual choices saved."
+    },
     "click_filter": {
       "type": "enum",
       "label": "Click filter",
