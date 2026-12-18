@@ -24,6 +24,13 @@ static void fill_circle(uint32_t *buf, uint32_t n, uint32_t stride, double oi, d
 
 int main(void)
 {
+    /* Negative full-scale I and a negative half-sample Q midpoint. */
+    const uint32_t negative[] = { 0xfffe8000u, 0xffff8000u };
+    int32_t i = 0, q = 0;
+    uint32_t level = 0;
+    CHECK(n3cp_update_dc(negative, 1, 2, &i, &q, &level, 1) == 0xffff8000u);
+    CHECK(i == -32768 * 1024 && q == -1536);
+
     static uint32_t buf[1024 * 2];
     int32_t dci = 0, dcq = 0;
     uint32_t ma = 0;

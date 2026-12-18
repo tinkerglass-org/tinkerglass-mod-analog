@@ -32,7 +32,9 @@ static inline uint32_t n3cp_update_dc(
     }
     const uint32_t ma = es / (cnt << 1);
     const int32_t sp_i = max_i - min_i, sp_q = max_q - min_q;
-    const int32_t mi = (min_i + max_i) << 9, mq = (min_q + max_q) << 9;
+    /* Q10 midpoint. The sum of two signed 16-bit samples fits after scaling,
+     * and multiplication is defined for negative offsets too. */
+    const int32_t mi = (min_i + max_i) * 512, mq = (min_q + max_q) * 512;
     if (cold_seed) {
         *io_dci = mi; *io_dcq = mq;
         *io_ma  = ma;
