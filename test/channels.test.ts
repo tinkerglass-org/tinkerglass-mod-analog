@@ -21,6 +21,7 @@ const FRESH_MIN: number = CONTRACT.limits.analog_search_fresh_min;
 const POPUP_DIR = dirname(CONTRACT.files.popup as string);
 const TMP = tmpDir("tg-channels-");
 const BIN = join(TMP, "channels");
+const BAR = join(TMP, "quickbar");
 const PUB = join(TMP, "spec_pub");
 
 const SPEC_PUB_SRC = `
@@ -77,16 +78,21 @@ int main(int argc, char **argv) {
 }
 `;
 
-before(() => {
+function compile(program: string) {
   execFileSync("cc", [
     "-DTG_HOST", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-format-truncation", "-std=gnu11",
     "-I", join(REPO, "device/sdk"), "-I", join(REPO, "device/runtime/common"), "-I", join(REPO, "device/lib/ui"),
     "-Wl,--wrap=tgc_mono_ms", join(MOD, "test/late_clock.c"),
     "-Wl,--wrap=tg_ui_pane", "-Wl,--wrap=tg_ui_present", "-Wl,--wrap=tg_ui_rect", "-Wl,--wrap=tg_ui_text",
     join(MOD, "test/draw_log.c"),
-    "-o", BIN, join(MOD, "channels.c"), join(REPO, "device/lib/ui/ui.c"),
+    "-o", join(TMP, program), join(MOD, program + ".c"), join(REPO, "device/lib/ui/ui.c"),
     join(REPO, "device/lib/ui/draw.c"), join(REPO, "device/runtime/common/tgc.c"), "-lm", "-lpthread",
   ], { stdio: "inherit" });
+}
+
+before(() => {
+  compile("channels");
+  compile("quickbar");
   const pubC = join(TMP, "spec_pub.c");
   writeFileSync(pubC, SPEC_PUB_SRC);
   execFileSync("cc", [
@@ -124,20 +130,41 @@ function root(opts: { conf?: string; status?: string; scan?: string | null; scan
   return r;
 }
 
-function run(r: string, keys: string, args: string[] = [], text?: string): void {
-  const p = spawnSync(BIN, args, {
+function run(r: string, keys: string, args: string[] = [], text?: string, bin = BIN): void {
+  const p = spawnSync(bin, args, {
     env: {
       ...process.env,
       TG_ROOT: r,
       TG_RUN_ROOT: join(r, RUN),
       TG_UI_KEYS: keys,
       TG_UI_FONTS: join(REPO, "device/lib/ui/font"),
-      ...(text ? { TG_UI_TEXT: text } : {}),
+      ...(text ? { TG_UI_TEXT: text, TG_TEST_DRAW_LOG: text + ".draw" } : {}),
     },
     encoding: "utf8", timeout: 20000,
   });
-  assert.equal(p.status, 0, `channels failed:\n${p.stdout ?? ""}${p.stderr ?? ""}`);
+  assert.equal(p.status, 0, `${bin} failed:\n${p.stdout ?? ""}${p.stderr ?? ""}`);
 }
+
+test("Exit Analog requires two OK presses on its own tile, even without a picture", () => {
+  for (const video of [0, 1]) {
+    const conf = "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n";
+    const r = root({ conf, status: `state=viewing\nlink=${video}\nvideo=${video}\n` });
+    const leave = join(r, DATA, "analog-leave");
+    for (const keys of ["OK,BACK", "LEFT,LEFT,OK,BACK", "LEFT,LEFT,OK,RIGHT,LEFT,OK,BACK"]) {
+      run(r, keys, [], undefined, BAR);
+      assert.equal(existsSync(leave), false, keys);
+    }
+    if (video) {
+      run(r, "LEFT,OK,LEFT,OK,BACK", [], undefined, BAR);
+      assert.equal(existsSync(leave), false, "a search prompt cannot confirm an exit");
+    }
+    run(r, "LEFT,LEFT,OK,OK", [], undefined, BAR);
+    assert.equal(readFileSync(leave, "utf8"), "1\n");
+    assert.equal(existsSync(join(r, DATA, "analog.cmd")), false);
+    assert.equal(readFileSync(join(r, DATA, "analog.conf"), "utf8"), conf);
+    assert.equal(existsSync(join(r, RUN, CONTRACT.files.popup)), false);
+  }
+});
 
 const start = (r: string, keys: string): Promise<number | null> => new Promise((done) => {
   spawn(BIN, [], { env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_FONTS: join(REPO, "device/lib/ui/font") }, stdio: "ignore" })
@@ -294,6 +321,39 @@ test("Detected tab lists video hits strongest-first and tunes on OK", () => {
   assert.equal(items[1].tag, "on air");
   assert.equal(items[2].selected, true);
   assert.equal(cmd(r), "set-mode analog band B ch 3 freq 5771\n");
+});
+
+test("a repeated scan row takes its new signal rank without duplicating the channel", () => {
+  const r = root({ conf: ON_AIR, scan: SCAN + "R 5 5806 0x1e 5.00 -80 1\n" });
+  const text = join(r, "ui.txt");
+  run(r, "LEFT,LEFT,LEFT,LEFT,LEFT,DOWN,OK,BACK", [], text);
+  const hits = rows(screens(text).at(-1)!).filter(row => row.detail.startsWith("Video"));
+  assert.deepEqual(hits.map(row => row.label), ["B3  ·  5771 MHz", "R5  ·  5806 MHz"]);
+  assert.equal(hits[1].detail, "Video  ·  -80 dBm");
+  assert.equal(cmd(r), "");
+});
+
+test("Search shows the last scan below its controls without retuning or starting a sweep", () => {
+  for (const scan of [null, SCAN, "R 7 5880 0x20 8.00 -75 1\nF 8 5880 0x20 9.00 -68 0\n"]) {
+    const r = root({ conf: ON_AIR, scan, status: STATUS(1) });
+    const text = join(r, "ui.txt");
+    run(r, TO_SEARCH_FROM_R5 + ",BACK", [], text);
+    assert.equal(cmd(r), "");
+    assert.equal(conf(r), ON_AIR);
+    const controls = rows(screens(text).at(-1)!);
+    assert.deepEqual(controls.map(row => row.label), [scan ? "Search again" : "Search band", "Live Spectrum", "Scan scope"]);
+    const { rects, texts } = parseDrawLog(text + ".draw");
+    assert.equal(texts.some(t => t.text === "Last scan"), !!scan);
+    if (!scan) continue;
+    const chart = rects[0];
+    assert.ok(chart.y >= 221 + controls.length * 96 + (controls.length - 1) * 10, "chart overlaps Search controls");
+    const bars = rects.filter(rect => rect.w === 8);
+    assert.equal(bars.length, scan === SCAN ? 3 : 2);
+    if (scan !== SCAN) {
+      assert.equal(bars[0].x, bars[1].x);
+      assert.equal(bars[1].col, "ff3ec46d", "video bar drawn last at a shared frequency");
+    }
+  }
 });
 
 function waitExit(p: ReturnType<typeof spawn>, label: string, timeoutMs = 5000): Promise<number | null> {
@@ -522,6 +582,7 @@ function assertSpectrumLayout(
   },
 ): void {
   const { rects, texts } = parseDrawLog(drawLog);
+  assert.ok(!texts.some(t => t.text === "Last scan"), "the saved scan must not cover Live Spectrum");
   const topCards = rects.filter((r) => r.h === 62 && r.w > 300).sort((a, b) => a.x - b.x);
   assert.equal(topCards.length, 2, "expected 2 top header cards");
   const [card1, card2] = topCards;

@@ -241,6 +241,13 @@
       "live": true,
       "help": "Mixes still parts of the picture with the frame before: less grain, by the noise the decoder measures. Also mends the dots left by clicks of a weak signal. Applies at once."
     },
+    "remember_mode": {
+      "type": "bool",
+      "label": "Remember last mode",
+      "default": true,
+      "live": true,
+      "help": "Resume Analog after power-on if it was on last. Turn off to start in DJI mode and keep the channel for next time. The current picture stays on."
+    },
     "search_on_open": {
       "type": "bool",
       "label": "Search on open",

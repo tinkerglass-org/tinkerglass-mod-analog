@@ -301,16 +301,13 @@ static int entry_step(void)
     return -1;
 }
 
-/* An aircraft was chosen in Select Aircraft while analog ran: the radio goes
- * digital (the marker is written by the press hook). Unconditional on
- * purpose — a digital radio treats the command as a no-op, and the conf
- * refresh keeps the UI's own record straight. */
+/* Select Aircraft and Exit Analog both request the same switch back to DJI. */
 static void leave_step(void)
 {
     if (access(g_leave, F_OK) != 0) return;
     unlink(g_leave);
     if (cmd_append(g_cmd, "set-mode digital") == 0 && conf_set_mode(g_conf, "0") == 0)
-        TG_LOG(H, TG_INFO, "an aircraft was chosen: the radio goes digital");
+        TG_LOG(H, TG_INFO, "leaving analog: the radio goes digital");
     else
         TG_LOG(H, TG_WARN, "the leave command could not be written");
 }
@@ -386,12 +383,19 @@ static int clean_exit_ack(const char *status, int changed)
     return changed && (works(status) || !strncmp(status, "state=digital\n", 14));
 }
 
+static int radio_taken_this_boot(void)
+{
+    char boot[64], mark[64];
+    return read_file(g_radio, mark, sizeof mark) > 0 &&
+           read_file("/proc/sys/kernel/random/boot_id", boot, sizeof boot) > 0 && !strcmp(mark, boot);
+}
+
 static void service_step(void)
 {
     static char text[65536], conf[8192], status[512];
     static int quiet, starts, have_st;
     static struct stat started_st;
-    char last[96], boot[64], mark[64], line[64];
+    char last[96], line[64];
     if (quiet > 0) { quiet--; return; }
     if (starts && !service_runs() && have_st && status_changed(g_status, &started_st) &&
         read_file(g_status, status, sizeof status) > 0 && clean_exit_ack(status, 1)) {
@@ -399,8 +403,7 @@ static void service_step(void)
         have_st = 0;
     }
     int cmd = read_file(g_cmd, text, sizeof text) > 0;
-    int ours = read_file(g_radio, mark, sizeof mark) > 0 &&
-               read_file("/proc/sys/kernel/random/boot_id", boot, sizeof boot) > 0 && !strcmp(mark, boot);
+    int ours = radio_taken_this_boot();
     if (!cmd && !ours) return;
     if (service_runs()) {
         if (starts && read_file(g_status, status, sizeof status) > 0 && works(status)) {
@@ -502,15 +505,29 @@ static int was_analog(econf_t *c)
     return c->mode && c->locked && c->freq;
 }
 
-/* Commands from before this UI are stale unless a service still works on them;
- * the goggles come up analog again when that is how they were left. */
+/* Only a fresh start may forget the mode. A UI reload must leave an active
+ * service alone, and a crashed service still needs its recovery path. */
+static int prepare_start(void)
+{
+    econf_t c;
+    char value[8];
+    if (service_runs()) return 0;
+    unlink(g_cmd);   /* discard old requests before the startup wait, never after a new press */
+    const int resume = was_analog(&c);
+    if (!c.mode || radio_taken_this_boot() ||
+        H->cfg_get(NULL, "remember_mode", value, sizeof value) <= 0 || strcmp(value, "0"))
+        return resume;
+    if (conf_set_mode(g_conf, "0") != 0)
+        TG_LOG(H, TG_WARN, "starting in DJI mode, could not clear the saved mode");
+    return 0;
+}
+
 static void service_resume(void)
 {
     char line[64];
     econf_t c;
-    if (service_runs()) return;
-    unlink(g_cmd);
-    if (!was_analog(&c)) return;
+    if (service_runs() || !files_missing(g_cmd) || !files_missing(g_leave) ||
+        stock_ui_flying() || !was_analog(&c)) return;
     tune_cmd(line, sizeof line, &c);
     if (cmd_append(g_cmd, line) == 0) TG_LOG(H, TG_INFO, "analog was on last: %s", line);
 }
@@ -532,9 +549,9 @@ static void flying_step(void)
 
 static void *worker(void *arg)
 {
-    econf_t c;
     (void)arg;
-    if (was_analog(&c)) g_coming = (START_AFTER_S + 5) * 1000 / POLL_MS;
+    const int resume = prepare_start();
+    if (resume) g_coming = (START_AFTER_S + 5) * 1000 / POLL_MS;
     /* The stock service starts the radio itself at this time; taking it away
      * in the middle only costs another start, but there is no hurry either. */
     for (int i = 0; i < START_AFTER_S * 4; i++) {
@@ -543,7 +560,7 @@ static void *worker(void *arg)
         home_step();
         usleep(POLL_MS * 1000);
     }
-    service_resume();
+    if (resume) service_resume();
     for (;;) {
         flying_step();
         leave_step();

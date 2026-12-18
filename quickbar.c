@@ -3,6 +3,7 @@
  * the foot of the screen, where DJI's camera settings bar opens over an O4 picture, and in its style: a row
  * of tiles, a caption over a value.
  *
+ *   Exit      OK twice within CONFIRM_MS to return to DJI without changing aircraft
  *   Search    OK: a new search of the band and the channel list (channels.c), as the list's own Search;
  *             while a picture is on air it needs a second OK within CONFIRM_MS, as in the list
  *   Band      Up/Down: the band letter
@@ -11,7 +12,7 @@
  *   Frequency what band and channel give (shown only); "OK TO TUNE" over it while they are not tuned
  *   Signal    the picture's level, its sync and NTSC/PAL, from analog.status (shown only)
  *
- * Left/Right move between the first three. Up/Down only choose: nothing is tuned until OK on Band or
+ * Left/Right move between the first four. Up/Down only choose: nothing is tuned until OK on Band or
  * Channel. Only channels the radio takes (RADIO_MIN..RADIO_MAX, as view/service.c) are offered: a
  * band without any is skipped, and so is a channel outside it. Back closes without tuning; so does
  * IDLE_MS without a key. Everything goes through
@@ -95,7 +96,7 @@ static void band_step(int *b, int *c, int dir)
 
 /* ---- the bar's place and look --------------------------------------------- */
 
-#define TILES 5
+#define TILES 6
 #define TILE_W 210
 #define TILE_H 132
 #define GAP 14
@@ -121,7 +122,7 @@ static void band_step(int *b, int *c, int dir)
 #define C_PENDING  0xffffb020u
 #define C_GOOD     0xff3ec46du
 
-enum { T_SEARCH, T_BAND, T_CHANNEL, T_FREQ, T_SIGNAL };
+enum { T_EXIT, T_SEARCH, T_BAND, T_CHANNEL, T_FREQ, T_SIGNAL };
 
 typedef struct {
     int band, channel;             /* what Band and Channel show */
@@ -297,7 +298,7 @@ static void tile(tg_ui *ui, int i, int focused, const char *caption, const char 
     }
 }
 
-static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note, const char *apply_note)
+static void draw(tg_ui *ui, const state_t *s, int focus, const char *action_note, const char *apply_note)
 {
     uint32_t *px = tg_ui_pixels(ui);
     for (int y = BAR_Y; y < BAR_Y + BAR_H; y++) memset(px + (size_t)y * TG_UI_W + BAR_X, 0, BAR_W * 4);
@@ -311,6 +312,10 @@ static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note
     snprintf(band, sizeof band, "%c", LETTER[s->band]);
     snprintf(ch, sizeof ch, "%d", s->channel + 1);
     snprintf(fr, sizeof fr, "%d", MHZ[s->band][s->channel]);
+    const char *exit_note = focus == T_EXIT ? action_note : NULL;
+    const char *search_note = focus == T_SEARCH ? action_note : NULL;
+    tile(ui, T_EXIT, focus == T_EXIT, "EXIT ANALOG", exit_note ? exit_note : "DJI", NULL,
+         exit_note ? C_PENDING : C_VALUE, 0, 0, 0);
     tile(ui, T_SEARCH, focus == T_SEARCH, "SEARCH", search_note ? search_note : "Scan", NULL,
          search_note ? C_PENDING : C_VALUE, 0, 0, 0);
     tile(ui, T_BAND, focus == T_BAND, "BAND", band, NULL, pending ? C_PENDING : C_VALUE, focus == T_BAND, 0, 0);
@@ -349,9 +354,9 @@ int main(void)
     if (!tunable(s.band, s.channel))     /* an old conf: offer one the radio takes */
         band_step(&s.band, &s.channel, band_usable(s.band) ? 0 : 1);
     int focus = T_BAND;
-    int64_t last_key = tgc_mono_ms(), search_armed = 0;
-    const char *search_note = NULL, *apply_note = NULL;
-    draw(ui, &s, focus, search_note, apply_note);
+    int64_t last_key = tgc_mono_ms(), confirm_until = 0;
+    const char *action_note = NULL, *apply_note = NULL;
+    draw(ui, &s, focus, action_note, apply_note);
 
     for (;;) {
         const int k = tg_ui_key(ui, POLL_MS);
@@ -360,12 +365,12 @@ int main(void)
         if (k != TG_UI_NONE) {
             last_key = now;
             apply_note = NULL;
-            if (k != TG_UI_OK || focus != T_SEARCH) { search_note = NULL; search_armed = 0; }
+            if (k != TG_UI_OK) { action_note = NULL; confirm_until = 0; }
         }
-        if (search_armed && now - search_armed > CONFIRM_MS) { search_armed = 0; search_note = NULL; }
+        if (confirm_until && now > confirm_until) { confirm_until = 0; action_note = NULL; }
         int close_after = 0;
         switch (k) {
-        case TG_UI_LEFT: if (focus > T_SEARCH) focus--; break;
+        case TG_UI_LEFT: if (focus > T_EXIT) focus--; break;
         case TG_UI_RIGHT: if (focus < T_CHANNEL) focus++; break;
         case TG_UI_UP:
         case TG_UI_DOWN: {
@@ -375,12 +380,18 @@ int main(void)
             break;
         }
         case TG_UI_OK:
-            if (focus == T_SEARCH) {
-                /* a search takes the picture away for about 13 s: on air, only on a second OK */
-                if ((s.link || s.video) && !search_armed) { search_armed = now; search_note = "OK?"; break; }
-                const int r = search();
+            if (focus == T_SEARCH || focus == T_EXIT) {
+                /* A weak or lost picture must never make exiting easier. */
+                if ((focus == T_EXIT || s.link || s.video) && !confirm_until) {
+                    confirm_until = now + CONFIRM_MS;
+                    action_note = "OK?";
+                    break;
+                }
+                char path[TGC_PATH_MAX];
+                const int r = focus == T_SEARCH ? search() :
+                    files_replace(tgc_join(path, sizeof path, g_dir, "analog-leave"), "1\n", 2);
                 if (r == 0) close_after = 1;
-                else { search_note = r == -2 ? "Armed" : "Failed"; search_armed = 0; }
+                else { action_note = r == -2 ? "Armed" : "Failed"; confirm_until = 0; }
             } else if (s.band != s.tuned_band || s.channel != s.tuned_channel) {
                 const int r = tune(&s);
                 if (r == 0) { s.tuned_band = s.band; s.tuned_channel = s.channel; }
@@ -391,7 +402,7 @@ int main(void)
         if (close_after) break;
         if (now - last_key > IDLE_MS) break;
         load_status(&s);
-        draw(ui, &s, focus, search_note, apply_note);
+        draw(ui, &s, focus, action_note, apply_note);
     }
     tg_ui_close(ui);
     return 0;

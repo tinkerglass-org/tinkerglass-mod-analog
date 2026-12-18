@@ -2,6 +2,9 @@
  * Host test for the analog entry logic (entry.c, no device): the decision
  * table over text buffers, exactly as the worker reads the files.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <stdio.h>
 #include <time.h>
 #include <fcntl.h>
@@ -18,6 +21,13 @@
 #include "../playback.c"
 #include "../see_through.c"
 static int fake_analog = 1;
+static const char *remember;
+static int read_setting(const char *mod, const char *key, char *out, int n)
+{
+    (void)mod;
+    if (!remember || strcmp(key, "remember_mode")) return -1;
+    return snprintf(out, (size_t)n, "%s", remember);
+}
 int stock_ui_analog(void) { return fake_analog; }
 int stock_ui_flying(void) { return 0; }
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message) { (void)analog; (void)connecting; (void)hud_battery; (void)message; }
@@ -154,6 +164,36 @@ int main(void)
     CHECK(test_set_mode(path, "1") == 0, "mode set");
     f = fopen(path, "r"); text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f);
     CHECK(!strcmp(text, "mode=1\ntheme=Ember\n"), "and the rest kept");
+    H = &(tg_host){ .cfg_get = read_setting, .log = count_log };
+    snprintf(g_conf, sizeof g_conf, "%s", path);
+    snprintf(g_cmd, sizeof g_cmd, "%s/analog.cmd", dir);
+    snprintf(g_leave, sizeof g_leave, "%s/analog-leave", dir);
+    snprintf(g_lock, sizeof g_lock, "%s/service.lock", dir);
+    snprintf(g_radio, sizeof g_radio, "%s/radio", dir);
+    f = fopen(path, "w"); fputs(ON, f); fclose(f);
+    CHECK(prepare_start(), "older settings resume the last analog channel");
+    remember = "1";
+    CHECK(prepare_start(), "explicitly remember the last mode");
+    CHECK(cmd_append(g_cmd, "search common") == 0, "manual request during startup");
+    service_resume();
+    CHECK(read_file(g_cmd, text, sizeof text) > 0 && !strcmp(text, "search common\n"), "manual request wins");
+    CHECK(prepare_start() && files_missing(g_cmd), "old commands discarded on a new start");
+    service_resume();
+    CHECK(read_file(g_cmd, text, sizeof text) > 0 && !strcmp(text, TUNE), "resume tunes once");
+    remember = "0";
+    int running_fd = open(g_lock, O_CREAT | O_RDWR, 0600);
+    CHECK(running_fd >= 0 && flock(running_fd, LOCK_EX) == 0, "hold the service lock");
+    CHECK(!prepare_start() && !files_missing(g_cmd), "a UI reload leaves the running service alone");
+    close(running_fd); unlink(g_lock);
+    CHECK(read_file("/proc/sys/kernel/random/boot_id", text, sizeof text) > 0, "read boot marker");
+    CHECK(files_replace(g_radio, text, strlen(text)) == 0 && prepare_start(), "same boot can recover");
+    unlink(g_radio);
+    CHECK(!prepare_start() && files_missing(g_cmd), "start in DJI when remembering is off");
+    CHECK(read_file(path, text, sizeof text) > 0 && !strncmp(text, "mode=0\n", 7) &&
+          !strcmp(text + 7, ON + 7) && test_decide(text, 0, 0) == E_TUNE, "keep the channel for manual entry");
+    remember = "1";
+    CHECK(!prepare_start(), "remembering a digital session leaves it digital");
+    H = NULL;
     f = fopen(path, "w"); fputs("mode=0\n", f); for (int i = 0; i < 9000; i++) fputc('x', f); fclose(f);
     CHECK(test_set_mode(path, "1") != 0, "more than fits: refused");
     f = fopen(path, "r"); const size_t kept = fread(text, 1, sizeof text - 1, f); fclose(f);
