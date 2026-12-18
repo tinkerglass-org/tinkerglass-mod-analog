@@ -286,8 +286,8 @@ static __attribute__((noinline)) uint32_t dcf_update(
                 int32_t jx = lx - dci; if (jx < 0) jx = -jx;
                 int32_t jy = ly - dcq; if (jy < 0) jy = -jy;
                 if (jx + jy > DCF_STEPD) {
-                    *io_dc_i_q10 = lx << 10;
-                    *io_dc_q_q10 = ly << 10;
+                    *io_dc_i_q10 = lx * 1024;
+                    *io_dc_q_q10 = ly * 1024;
                     stepped = 1u;
                 } else if (nbad >= 4u && n < DCF_BLOCK) {
                     /* Radius changed (AGC step or fade) without DC moving: clear r2 so next block re-locks */
@@ -317,8 +317,8 @@ static __attribute__((noinline)) uint32_t dcf_update(
                     uint32_t sh = 2u;
                     if (hot) { hot--; sh = 0u; }
                     else if (jx + jy > DCF_JUMP) { sh = 0u; }
-                    *io_dc_i_q10 += ((lx << 10) - *io_dc_i_q10) >> sh;
-                    *io_dc_q_q10 += ((ly << 10) - *io_dc_q_q10) >> sh;
+                    *io_dc_i_q10 += ((lx * 1024) - *io_dc_i_q10) >> sh;
+                    *io_dc_q_q10 += ((ly * 1024) - *io_dc_q_q10) >> sh;
                     fitted = 1u;
                 }
             }
