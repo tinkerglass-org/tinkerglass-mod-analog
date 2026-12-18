@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "../hook/cp_offload_n3.h"
 #include "../hook/cp_n3_dc.h"
+#define N3CP_HOST_TEST 1
 #include "../hook/n3cp_ap.h"
 #include "../view/n3cp.h"
 #include <math.h>

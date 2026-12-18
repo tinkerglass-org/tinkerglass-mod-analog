@@ -6,6 +6,7 @@ import { rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linuxC } from "../../../host/testing.ts";
+import { g3Contract } from "./host-contract.ts";
 import { tmpDir } from "../../../host/leftovers.ts";
 
 const { after, before, test } = linuxC;
@@ -15,6 +16,7 @@ const BIN = tmpDir("tg-capture-");
 
 before(() => {
   execFileSync("cc", [
+    "-include", g3Contract(BIN),
     "-O1", "-Wall", "-Wextra", "-std=gnu11", "-I", join(DIR, "../gen"),
     "-o", join(BIN, "capture_test"), join(DIR, "capture_test.c"),
   ], { stdio: "inherit" });

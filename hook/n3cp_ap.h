@@ -54,7 +54,11 @@ static inline uint32_t n3cp_ap_submit(volatile n3cp_ctrl_t *c, uint32_t op, uint
     c->n_samps = n_samps;
     c->n_seg = n_seg;
     c->seg_ma = n_seg ? seg_ma : 0u;
+#ifdef N3CP_HOST_TEST
+    __atomic_thread_fence(__ATOMIC_SEQ_CST); /* host fixture has no device memory */
+#else
     __asm__ volatile("dsb sy\n\t" ::: "memory");   /* fields visible before the CP sees req_seq */
+#endif
     const uint32_t seq = c->req_seq + 1u;
     c->req_seq = seq;
     return seq;
