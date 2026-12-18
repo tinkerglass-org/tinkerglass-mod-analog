@@ -28,3 +28,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+===================================================================
+OpenN3Display v0.4.2
+===================================================================
+https://github.com/nitinbngowda/OpenN3Display/tree/v0.4.2/device/analog-sdr/sdr
+Source revision 38f6c0d. Copyright (C) 2026 nitinbngowda.
+
+The gain map in hook/n3gain.h, scan-slot selection in hook/n3_scan_slot.h
+and epoch gain policy in hook/n3_agc_step.h adapt n3_gain_map.h,
+n3_scan_slot.h and n3_agc_step.h respectively. The CH0 adaptation uses
+the N3 port's attenuation table and thresholds. These contributions retain
+GPL-3.0-or-later. See LICENSE.analog-n3 for the GPL v3 text. The combined
+work uses section 13. No additional linking permission is claimed.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+/* Gain map checks based on OpenN3Display v0.4.2, Copyright (C) 2026 nitinbngowda. */
 #include "../hook/n3gain.h"
 #include <stdio.h>
 #include <string.h>

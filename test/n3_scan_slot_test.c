@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+/* Scan-slot simulation adapted from OpenN3Display v0.4.2, Copyright (C) 2026 nitinbngowda. */
 #include "../hook/n3_scan_slot.h"
 #include <stdio.h>
 #include <stdlib.h>
