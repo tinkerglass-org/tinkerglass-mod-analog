@@ -132,8 +132,47 @@ static double stripes(double f) {
     return sum / (0.2 * 255 / (pal ? 1 : 0.925));
 }
 
+/* Compare the two decoder paths with irregular USB boundaries, filter
+ * changes and a lost block. Both must publish the same pixels at the same time. */
+static void split_decode(void) {
+    static fm_cvbs_demod_t serial, front, ordered;
+    fm_cvbs_init(&serial, (uint32_t)FS, 1);
+    fm_cvbs_init(&ordered, (uint32_t)FS, 1);
+    memset(&front, 0, sizeof front);
+    uint8_t buf[CVBS_PIECE];
+    cvbs_piece_t piece;
+    double phase = 0;
+    int fields = 0;
+    for (unsigned at = 0, i = 0; i < 1800; i++) {
+        unsigned n = i % 9 == 0 ? 1 : CVBS_PIECE - (i & 31);
+        front.despike = serial.despike = (int)(i / 600);
+        if (i == 1000) {
+            fm_cvbs_skip(&serial, 4001);
+            fm_cvbs_skip(&ordered, 4001);
+            front.ph_pend_n = front.spk_have = front.imp_e = 0;
+            at += 4001;
+        }
+        for (unsigned j = 0; j < n; j++) {
+            phase += -0.3 + 0.858 / 40 * composite(at++ / FS, 1, 1);
+            buf[j] = (uint8_t)(int)lround(phase * 256 / (2 * M_PI));
+        }
+        int ends = fm_cvbs_process_phase8(&serial, buf, n);
+        fm_cvbs_prepare(&front, buf, n, &piece);
+        int ready = fm_cvbs_finish(&ordered, &piece);
+        CHECK(ready == ends && ordered.vb_len == serial.vb_len && serial.ph_pend_n == ordered.ph_pend_n,
+              "timing at piece %u", i);
+        if (ends) {
+            fields++;
+            CHECK(!memcmp(ordered.fb, serial.fb, sizeof serial.fb), "pixel mismatch at field %d", fields);
+        }
+    }
+    CHECK(fields >= 8, "only %d fields", fields);
+}
+
 int main(void) {
     for (pal = 0; pal < 2; pal++) {
+        detail = 0;
+        split_decode();
         colours();
         const double s2 = stripes(2e6), s3 = stripes(3e6);
         printf("stripes of 2 MHz come out at %.2f, of 3 MHz at %.2f\n", s2, s3);

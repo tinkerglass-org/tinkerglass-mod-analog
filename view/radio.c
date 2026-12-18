@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "radio.h"
 #include "headband.h"
+#include "queue_notify.h"
 #include "tg_contract.h"
 #include <dirent.h>
 #include <errno.h>
@@ -309,7 +310,8 @@ static int take_frame(unsigned bytes) {
     pthread_mutex_unlock(&R.mu);
     radio_frame_t *f = full ? &spare : &R.ring[R.wr % RING];
     if (read_exact(f->u.bytes, bytes) < 0) return -1;
-    if (f->u.h.magic != IQP_MAGIC || f->u.h.n + sizeof f->u.h > bytes) return -1;
+    const unsigned used = radio_frame_bytes(f->u.h.fmt, f->u.h.n);
+    if (f->u.h.magic != IQP_MAGIC || !used || used > bytes) return -1;
     if (R.epoch_wait && --R.epoch_wait == 0) { R.epoch++; R.gain_in = R.gain_now; }
     f->led = (R.first.a[3] & IQP_F_FAST_GAIN) && f->u.h.shift >= IQP_GAIN_LEAST;
     if (f->led) {
@@ -324,8 +326,9 @@ static int take_frame(unsigned bytes) {
     else { f->u.h.lost += R.carry; R.carry = 0; f->t_us = now_us(); }
     pthread_mutex_lock(&R.mu);
     R.st.frames++;
+    R.st.frame_bytes += bytes;
     if (full) R.st.overruns++;
-    else { R.wr++; pthread_cond_signal(&R.cv); }
+    else queue_publish(&R.wr, R.rd, &R.st.queue_peak, &R.cv);
     pthread_mutex_unlock(&R.mu);
     return 0;
 }
@@ -337,11 +340,10 @@ static int chunk(const req_t *q, const req_t *next) {
     struct iqp_stats st;
     if (read_exact(&r, sizeof r) < 0 || r.magic != MAGIC || r.cmd != CMD_IQ_STREAM_PACKED) return -1;
     const unsigned f = IQP_STATUS_FMT(r.status), n = IQP_STATUS_N(r.status);
-    const unsigned bytes = (f == IQP_FMT_IQ8X4 ? n * 8u : f == IQP_FMT_PH8X2 ? n * 2u + IQP_PH8X2_PRELUDE :
-                            f == IQP_FMT_IQ8_MRC4 ? n * 2u + IQP_IQ8_MRC4_PRELUDE : n) + (unsigned)sizeof(struct iqp_frame_hdr);
+    const unsigned bytes = radio_frame_bytes(f, n);
     /* the hook counts from the ring's start: one begun anew in the middle is another run to both */
     if ((q->a[3] & IQP_F_CONTINUE) && !IQP_STATUS_RESUMED(r.status)) { R.pos = 0; R.run++; }
-    if (bytes > RADIO_FRAME_MAX || (next && ask(next) < 0)) return -1;
+    if (!bytes || (next && ask(next) < 0)) return -1;
     for (uint32_t i = 0; i < (q->a[0] & 0xffffu); i++) if (take_frame(bytes) < 0) return -1;
     if (read_exact(&st, sizeof st) < 0 || st.magic != IQP_STATS_MAGIC) return -1;
     pthread_mutex_lock(&R.mu);
@@ -545,13 +547,15 @@ int radio_start(int antennas, uint32_t flags) {
 }
 
 radio_frame_t *radio_next(int ms) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    t.tv_nsec += (long)(ms % 1000) * 1000000L; t.tv_sec += ms / 1000;
-    if (t.tv_nsec >= 1000000000L) { t.tv_nsec -= 1000000000L; t.tv_sec++; }
     pthread_mutex_lock(&R.mu);
-    while (R.wr == R.rd && !R.st.failed)
-        if (pthread_cond_timedwait(&R.cv, &R.mu, &t) != 0) break;
+    if (R.wr == R.rd && !R.st.failed) {
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        t.tv_nsec += (long)(ms % 1000) * 1000000L; t.tv_sec += ms / 1000;
+        if (t.tv_nsec >= 1000000000L) { t.tv_nsec -= 1000000000L; t.tv_sec++; }
+        while (R.wr == R.rd && !R.st.failed)
+            if (pthread_cond_timedwait(&R.cv, &R.mu, &t) != 0) break;
+    }
     radio_frame_t *f = R.wr == R.rd ? NULL : &R.ring[R.rd % RING];
     pthread_mutex_unlock(&R.mu);
     return f;
@@ -563,7 +567,12 @@ void radio_done(void) {
     pthread_mutex_unlock(&R.mu);
 }
 
-void radio_stats(radio_stats_t *s) { pthread_mutex_lock(&R.mu); *s = R.st; pthread_mutex_unlock(&R.mu); }
+void radio_stats(radio_stats_t *s, int reset_peak) {
+    pthread_mutex_lock(&R.mu);
+    *s = R.st; s->queue_depth = R.wr - R.rd;
+    if (reset_peak) R.st.queue_peak = s->queue_depth;
+    pthread_mutex_unlock(&R.mu);
+}
 
 void radio_stop(void) {
     if (!R.running) return;

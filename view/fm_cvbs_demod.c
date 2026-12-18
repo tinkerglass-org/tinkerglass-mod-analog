@@ -2256,9 +2256,10 @@ static void phase8_block(fm_cvbs_demod_t *d, const uint8_t *p, int n, const uint
     despike_q13(d, out, n, ahead);
 }
 
-int fm_cvbs_process_phase8(fm_cvbs_demod_t *d, const uint8_t *ph, uint32_t count)
+static inline int phase8_drive(fm_cvbs_demod_t *d, const uint8_t *ph, uint32_t count, cvbs_piece_t *piece)
 {
     int fields = 0;
+    if (piece) piece->first = piece->n = 0;
     /* phase impulses judge a group's last sample by the one after it: a group waits for that sample */
     const uint32_t keep = d->despike == CVBS_CLICK_IMPULSES ? 1u : 0u;
 
@@ -2269,19 +2270,46 @@ int fm_cvbs_process_phase8(fm_cvbs_demod_t *d, const uint8_t *ph, uint32_t count
             count--;
         }
         if (d->ph_pend_n < 16 || (keep && count == 0u)) return 0;
-        phase8_block(d, d->ph_pend, 16, count ? ph : NULL, d->vbuf + d->vb_len);
+        phase8_block(d, d->ph_pend, 16, count ? ph : NULL, piece ? piece->samples : d->vbuf + d->vb_len);
         d->ph_pend_n = 0;
-        fields += process_block(d, 16);
+        if (piece) piece->first = piece->n = 16;
+        else fields += process_block(d, 16);
     }
     while (count >= 16u + keep) {
         uint32_t n = (count - keep) & ~15u;
         if (n > (uint32_t)CVBS_BLOCK) n = (uint32_t)CVBS_BLOCK;
-        phase8_block(d, ph, (int)n, count > n ? ph + n : NULL, d->vbuf + d->vb_len);
-        fields += process_block(d, (int)n);
+        phase8_block(d, ph, (int)n, count > n ? ph + n : NULL, piece ? piece->samples + piece->n : d->vbuf + d->vb_len);
+        if (piece) piece->n += (uint16_t)n;
+        else fields += process_block(d, (int)n);
         ph    += n;
         count -= n;
     }
     for (; count > 0u; count--) d->ph_pend[d->ph_pend_n++] = *ph++;
+    return fields;
+}
+
+int fm_cvbs_process_phase8(fm_cvbs_demod_t *d, const uint8_t *ph, uint32_t count)
+{
+    return phase8_drive(d, ph, count, 0);
+}
+
+void fm_cvbs_prepare(fm_cvbs_demod_t *front, const uint8_t *ph, uint32_t count, cvbs_piece_t *piece)
+{
+    if (count > CVBS_PIECE) { piece->n = piece->pending = piece->first = 0; return; }
+    phase8_drive(front, ph, count, piece);
+    piece->pending = (uint8_t)front->ph_pend_n;
+}
+
+int fm_cvbs_finish(fm_cvbs_demod_t *d, const cvbs_piece_t *piece)
+{
+    int fields = 0;
+    for (int at = 0, n; at < piece->n; at += n) {
+        n = at == 0 && piece->first ? piece->first : piece->n - at;
+        if (n > CVBS_BLOCK) n = CVBS_BLOCK;
+        __builtin_memcpy(d->vbuf + d->vb_len, piece->samples + at, (unsigned)n * sizeof(int16_t));
+        fields += process_block(d, n);
+    }
+    d->ph_pend_n = piece->pending;
     return fields;
 }
 

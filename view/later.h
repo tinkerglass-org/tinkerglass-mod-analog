@@ -15,13 +15,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { LATER_STATUS, LATER_CLOCK, LATER_LOG, LATER_FLIGHT, LATER_READ, LATER_N };         /* each is filled by one thread only */
+enum { LATER_STATUS, LATER_CLOCK, LATER_LOG, LATER_GAIN, LATER_STREAM, LATER_FLIGHT, LATER_PROFILE, LATER_READ, LATER_N };         /* each is filled by one thread only */
 
 static struct {
     sem_t sem;
     pthread_t th;
     int running, quit;                                          /* quit: atomic */
-    struct { int full, append; void (*call)(void); char path[300], text[640]; } f[LATER_N]; /* full: atomic, says whose turn it is */
+    struct { int full, append; void (*call)(void); char path[300], text[768]; } f[LATER_N]; /* full: atomic, says whose turn it is */
 } g_later;
 
 #define LATER_APPEND_MAX (2 << 20)

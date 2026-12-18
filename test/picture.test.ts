@@ -33,8 +33,31 @@ test("field to picture", () => {
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });
 
-// The goggles build the scaler with NEON: the same checks and checksums there, in qemu-aarch64
+test("horizontal scaling matches the padded scalar row reference", () => {
+  const bin = join(BIN, "across_test");
+  execFileSync("cc", ["-O2", "-Wall", "-Wextra", "-std=gnu11", "-o", bin, join(DIR, "across_test.c"), "-lm"], { stdio: "inherit" });
+  const r = spawnSync(bin, { encoding: "utf8", timeout: 120000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
 const haveA64 = ["aarch64-linux-gnu-gcc", "qemu-aarch64"].every((t) => spawnSync("sh", ["-c", `command -v ${t}`]).status === 0);
+test("NEON horizontal scaling matches the padded scalar row reference", { skip: haveA64 ? false : "needs aarch64-linux-gnu-gcc and qemu-aarch64" }, () => {
+  const bin = join(BIN, "across_test_a64");
+  execFileSync("aarch64-linux-gnu-gcc", ["-O3", "-Wall", "-Wextra", "-std=gnu11", "-static", "-o", bin, join(DIR, "across_test.c"), "-lm"], { stdio: "inherit" });
+  const r = spawnSync("qemu-aarch64", [bin], { encoding: "utf8", timeout: 120000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test("the scaler recovers a complete field if a screen buffer returns before submission", () => {
+  const bin = join(BIN, "buffer_test");
+  execFileSync("cc", [
+    "-O2", "-Wall", "-Wextra", "-std=gnu11", "-DCVBS_OUT_YUV", "-I", join(DIR, "../../../device/sdk"),
+    "-o", bin, join(DIR, "buffer_test.c"), join(DIR, "../view/picture.c"), "-lm", "-pthread",
+  ], { stdio: "inherit" });
+  execFileSync(bin, { timeout: 5000 });
+});
+
+// The goggles build the scaler with NEON: the same checks and checksums there, in qemu-aarch64
 test("field to picture with NEON", { skip: haveA64 ? false : "needs aarch64-linux-gnu-gcc and qemu-aarch64" }, () => {
   const bin = join(BIN, "picture_test_a64");
   execFileSync("aarch64-linux-gnu-gcc", ["-O3", "-std=gnu11", "-static", "-o", bin, join(DIR, "picture_test.c"), "-lm"], { stdio: "inherit" });

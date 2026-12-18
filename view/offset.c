@@ -2,6 +2,9 @@
 #include "offset.h"
 #include <math.h>
 #include <string.h>
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
 
 /* With an offset d (signal = 1) the phase p reads p + Im(d e^-jp), nearly. Its third difference h is
  * small for the video itself away from edges, and the rest follows g, the third difference of e^-jp:
@@ -62,29 +65,48 @@ static int solve(const float S5[5], float *re, float *im) {
 #define EVERY 8                         /* blocks: the offset is measured in one of them, once it is known */
 #define AWAY  470                       /* blocks after which an antenna's offset may be another one */
 
-static void make_map(uint8_t map[256], float re, float im) {
+static int make_map(uint8_t map[256], float re, float im) {
+    int changed = 0;
     for (int i = 0; i < 256; i++) {
         const float x = im * g_cos[i] - re * g_sin[i], x2 = x * x;
         const float as = x * (1.0f + x2 * (0.16667f + x2 * (0.075f + x2 * 0.0446f)));       /* asin */
         map[i] = (uint8_t)(int)((float)i + 256.5f - as * (float)(256 / (2 * M_PI)));
+        changed |= map[i] != (uint8_t)i;
     }
+    return changed;
 }
 
 /* An offset is measured over at least MEASURE samples: one block, or blocks in a row of one antenna (four antennas
  * combined come in frames of 3966) */
 #define MEASURE 8000
-static struct { uint8_t map[256]; float re, im, s[5]; unsigned seen, block, last; int got, take; } A[4];
+static struct { uint8_t map[256]; float re, im, s[5]; unsigned seen, block, last; int got, take, mapped; } A[4];
 
 void offset_forget(int ant) {
     if (g_cos[0] == 0.0f) tables();
     A[ant].re = A[ant].im = 0;
     A[ant].seen = 0;
     A[ant].got = 0;
-    make_map(A[ant].map, 0, 0);
+    A[ant].mapped = 0;                 /* zero offset is exactly the identity; no table needed */
 }
 
 void offset_regain(void) {
     for (int a = 0; a < 4; a++) if (A[a].seen > 1) A[a].seen = 1;
+}
+
+static void apply_map(uint8_t *ph, int n, const uint8_t *map) {
+    int k = 0;
+#ifdef __aarch64__
+    /* Exactly one 64-byte table contains each phase. TBL returns zero outside it. */
+    const uint8x16x4_t a = vld1q_u8_x4(map), b = vld1q_u8_x4(map + 64);
+    const uint8x16x4_t c = vld1q_u8_x4(map + 128), d = vld1q_u8_x4(map + 192);
+    for (; k + 16 <= n; k += 16) {
+        const uint8x16_t p = vld1q_u8(ph + k);
+        const uint8x16_t lo = vorrq_u8(vqtbl4q_u8(a, p), vqtbl4q_u8(b, vsubq_u8(p, vdupq_n_u8(64))));
+        const uint8x16_t hi = vorrq_u8(vqtbl4q_u8(c, vsubq_u8(p, vdupq_n_u8(128))), vqtbl4q_u8(d, vaddq_u8(p, vdupq_n_u8(64))));
+        vst1q_u8(ph + k, vorrq_u8(lo, hi));
+    }
+#endif
+    for (; k < n; k++) ph[k] = map[ph[k]];
 }
 
 void offset_remove(uint8_t *ph, int n, int ant, int measure, float d[2]) {
@@ -107,11 +129,11 @@ void offset_remove(uint8_t *ph, int n, int ant, int measure, float d[2]) {
                 const float k = A[ant].seen < 16 ? 1.0f / (float)++A[ant].seen : 0.0625f;   /* settles in 8 ms */
                 A[ant].re += k * (r - A[ant].re);
                 A[ant].im += k * (i - A[ant].im);
-                make_map(A[ant].map, A[ant].re, A[ant].im);
+                A[ant].mapped = make_map(A[ant].map, A[ant].re, A[ant].im);
             }
         }
     }
-    for (int k = 0; k < n; k++) ph[k] = map[ph[k]];
+    if (A[ant].mapped) apply_map(ph, n, map);
     d[0] = A[ant].re;
     d[1] = A[ant].im;
 }

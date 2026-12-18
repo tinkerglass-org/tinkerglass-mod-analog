@@ -59,18 +59,18 @@ static void bursts(void) {
     CHECK(white() == 240, "and then all of it: %d", white());
 }
 
-/* Every pixel across by the rule itself: 2x pixel doubling for Native 2x, cubic filter elsewhere */
+/* Every pixel across by the rule itself: Native 2x skips this pass */
 static void across_by_rule(void) {
     int bad = 0;
     for (int p = 0; p < 3; p++) for (int l = 0; l < f.h; l++) for (int x = 0, out_w = p ? width / 2 : width, in = p ? FIELD_W / 2 : FIELD_W; x < out_w; x++) {
         const uint8_t *src = p ? f.c[p - 1][l] : f.y[l];
-        if (width == PIC_2X_W) { bad += s.across[p][l * width + x] != src[x / 2]; continue; }
         const double at = (x + 0.5) * in / out_w - 0.5;
         const int x0 = (int)floor(at);
         const taps_t t = cubic(at - x0);
         int v[4];
         for (int j = 0; j < 4; j++) { const int k = x0 - 1 + j; v[j] = src[k < 0 ? 0 : k >= in ? in - 1 : k]; }
-        bad += s.across[p][l * width + x] != tap4(v[0], v[1], v[2], v[3], t.w);
+        const uint8_t *plane = p ? s.across_c[p - 1] : s.across_y;
+        bad += plane[l * out_w + x] != tap4(v[0], v[1], v[2], v[3], t.w);
     }
     CHECK(!bad, "%d wide: %d pixels not by the rule", width, bad);
 }

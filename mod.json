@@ -227,6 +227,13 @@
       "live": true,
       "help": "Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, for up to two frames. Applies at once."
     },
+    "low_latency": {
+      "type": "bool",
+      "label": "Low latency (beta)",
+      "default": false,
+      "live": true,
+      "help": "Split video decoding across two threads and skip stale samples when the queue exceeds 12 ms. Changing this restarts the picture."
+    },
     "temporal_filter": {
       "type": "bool",
       "label": "Temporal filter",
@@ -265,6 +272,9 @@
       "kind": "hidden"
     }
   ],
+  "web": {
+    "panel": "web/Panel.svelte"
+  },
   "home": {
     "order": 25,
     "glyph": "picture",

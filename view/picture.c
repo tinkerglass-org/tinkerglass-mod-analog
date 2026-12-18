@@ -30,20 +30,27 @@ static inline __attribute__((unused)) uint8_t tap4(int a, int b, int c, int d, c
 /* Each table is an array of its own: LD1 of four registers, and the LDP the compiler makes of neighbouring Q loads,
  * are slow on in-order cores (llvm-mca's A55 model: 8 and 6 cycles against 4 for single loads) */
 #define GROUPS_MAX (PIC_W / GROUP)
-typedef struct { int16_t base[GROUPS_MAX]; uint8_t idx[4][GROUPS_MAX][GROUP], w[4][GROUPS_MAX][GROUP]; } group_t;
+typedef struct {
+    _Alignas(GROUP) uint8_t idx[4][GROUPS_MAX][GROUP], w[4][GROUPS_MAX][GROUP];
+    int16_t base[GROUPS_MAX];
+} group_t;
 static group_t g_luma, g_chroma;
-
-#define PAD 16          /* edge pixels repeated on both sides of a line */
 
 static void build_groups(group_t *g, int out, int in) {
     for (int i = 0; i < out / GROUP; i++)
         for (int k = 0; k < GROUP; k++) {
             double x = (i * GROUP + k + 0.5) * in / out - 0.5;
             int x0 = (int)floor(x);
-            if (!k) g->base[i] = (int16_t)(x0 - 1);
+            /* Keep the entire vector load inside the row. Repeat the end pixels
+             * through their table indices so even edge groups need no padding. */
+            if (!k) {
+                const int left = x0 - 1;
+                g->base[i] = (int16_t)(left < 0 ? 0 : left > in - GROUP ? in - GROUP : left);
+            }
             taps_t t = cubic(x - x0);
             for (int j = 0; j < 4; j++) {
-                g->idx[j][i][k] = (uint8_t)(x0 - 1 + j - g->base[i]);
+                const int tap = x0 - 1 + j;
+                g->idx[j][i][k] = (uint8_t)((tap < 0 ? 0 : tap >= in ? in - 1 : tap) - g->base[i]);
                 g->w[j][i][k] = t.w[j];
             }
         }
@@ -69,32 +76,36 @@ void picture_init(int width, int height) {
     build_groups(&g_chroma, PIC_W / 2, FIELD_W / 2);
 }
 
-static void pad(uint8_t *line, const uint8_t *src, int in) {
-    memset(line, src[0], PAD);
-    memcpy(line + PAD, src, (size_t)in);
-    memset(line + PAD + in, src[in - 1], PAD);
-}
-
-static void across(const uint8_t *src, int in, uint8_t *dst, const group_t *g, int groups) {
-    uint8_t line[FIELD_W + 2 * PAD];
-    pad(line, src, in);
-    for (int i = 0; i < groups; i++, dst += GROUP) {
-        const uint8_t *s = line + PAD + g->base[i];
 #ifdef __ARM_NEON
-        const uint8x16_t v = vld1q_u8(s);
+static inline uint8x16_t across16(uint8x16_t v, uint8x16x4_t ix, uint8x16x4_t w) {
+    const uint8x16_t a = vqtbl1q_u8(v, ix.val[0]), b = vqtbl1q_u8(v, ix.val[1]);
+    const uint8x16_t c = vqtbl1q_u8(v, ix.val[2]), d = vqtbl1q_u8(v, ix.val[3]);
+    uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(b), vget_low_u8(w.val[1])), vget_low_u8(c), vget_low_u8(w.val[2]));
+    uint16x8_t hi = vmlal_high_u8(vmull_high_u8(b, w.val[1]), c, w.val[2]);
+    lo = vqsubq_u16(lo, vmlal_u8(vmull_u8(vget_low_u8(a), vget_low_u8(w.val[0])), vget_low_u8(d), vget_low_u8(w.val[3])));
+    hi = vqsubq_u16(hi, vmlal_high_u8(vmull_high_u8(a, w.val[0]), d, w.val[3]));
+    return vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7);
+}
+#endif
+
+/* Two available luma lines or the two chroma planes share one load of the indices
+ * and weights. A lone line goes straight through without waiting for another. */
+static inline __attribute__((always_inline)) void across(const uint8_t *restrict src, uint8_t *restrict dst,
+        const uint8_t *restrict src2, uint8_t *restrict dst2, const group_t *g, int groups) {
+    for (int i = 0; i < groups; i++) {
+        const int base = g->base[i], x = i * GROUP;
+#ifdef __ARM_NEON
         const uint8x16x4_t ix = { { vld1q_u8(g->idx[0][i]), vld1q_u8(g->idx[1][i]), vld1q_u8(g->idx[2][i]), vld1q_u8(g->idx[3][i]) } };
         const uint8x16x4_t w = { { vld1q_u8(g->w[0][i]), vld1q_u8(g->w[1][i]), vld1q_u8(g->w[2][i]), vld1q_u8(g->w[3][i]) } };
-        const uint8x16_t a = vqtbl1q_u8(v, ix.val[0]), b = vqtbl1q_u8(v, ix.val[1]);
-        const uint8x16_t c = vqtbl1q_u8(v, ix.val[2]), d = vqtbl1q_u8(v, ix.val[3]);
-        uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(b), vget_low_u8(w.val[1])), vget_low_u8(c), vget_low_u8(w.val[2]));
-        uint16x8_t hi = vmlal_high_u8(vmull_high_u8(b, w.val[1]), c, w.val[2]);
-        lo = vqsubq_u16(lo, vmlal_u8(vmull_u8(vget_low_u8(a), vget_low_u8(w.val[0])), vget_low_u8(d), vget_low_u8(w.val[3])));
-        hi = vqsubq_u16(hi, vmlal_high_u8(vmull_high_u8(a, w.val[0]), d, w.val[3]));
-        vst1q_u8(dst, vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7));
+        vst1q_u8(dst + x, across16(vld1q_u8(src + base), ix, w));
+        if (src2) vst1q_u8(dst2 + x, across16(vld1q_u8(src2 + base), ix, w));
 #else
         for (int k = 0; k < GROUP; k++) {
             const uint8_t w[4] = { g->w[0][i][k], g->w[1][i][k], g->w[2][i][k], g->w[3][i][k] };
-            dst[k] = tap4(s[g->idx[0][i][k]], s[g->idx[1][i][k]], s[g->idx[2][i][k]], s[g->idx[3][i][k]], w);
+            const int a = base + g->idx[0][i][k], b = base + g->idx[1][i][k];
+            const int c = base + g->idx[2][i][k], d = base + g->idx[3][i][k];
+            dst[x + k] = tap4(src[a], src[b], src[c], src[d], w);
+            if (src2) dst2[x + k] = tap4(src2[a], src2[b], src2[c], src2[d], w);
         }
 #endif
     }
@@ -121,22 +132,23 @@ static inline uint8x16_t filter16(uint8x16_t a, uint8x16_t b, uint8x16_t c, uint
 
 /* The same filter as across() to three times the width, without its tables */
 static void across3(const uint8_t *src, int in, uint8_t *dst) {
-    uint8_t line[FIELD_W + 2 * PAD];
-    const uint8_t *p = line + PAD;
-    pad(line, src, in);
 #ifdef __ARM_NEON
     const vtaps_t before = vtaps(g_third[0]), after = vtaps(g_third[1]);
-    uint8x16_t last = vld1q_u8(p - 16), now = vld1q_u8(p);
+    uint8x16_t last = vdupq_n_u8(src[0]), now = vld1q_u8(src);
     for (int x = 0; x < in; x += 16) {
-        const uint8x16_t next = vld1q_u8(p + x + 16);
+        const uint8x16_t next = x + 16 < in ? vld1q_u8(src + x + 16) : vdupq_n_u8(src[in - 1]);
         const uint8x16_t a = vextq_u8(last, now, 14), b = vextq_u8(last, now, 15), d = vextq_u8(now, next, 1), e = vextq_u8(now, next, 2);
         const uint8x16x3_t o = { { filter16(a, b, now, d, &before), now, filter16(b, now, d, e, &after) } };
         vst3q_u8(dst + 3 * x, o);
         last = now; now = next;
     }
 #else
+    uint8_t line[FIELD_W + 4];
+    line[0] = line[1] = src[0];
+    memcpy(line + 2, src, (size_t)in);
+    line[2 + in] = line[3 + in] = src[in - 1];
     for (int x = 0; x < in; x++) {
-        const uint8_t *q = p + x;
+        const uint8_t *q = line + 2 + x;
         dst[3 * x] = tap4(q[-2], q[-1], q[0], q[1], g_third[0].w);
         dst[3 * x + 1] = q[0];
         dst[3 * x + 2] = tap4(q[-1], q[0], q[1], q[2], g_third[1].w);
@@ -149,7 +161,7 @@ static void across3(const uint8_t *src, int in, uint8_t *dst) {
 #define OSD_SURE  16
 
 PER_WIDTH void find_text(scaler_t *s, int l, int width) {
-    const uint8_t *p = s->across[0] + (size_t)l * width;
+    const uint8_t *p = s->across_y + (size_t)l * width;
     uint8_t *text = s->text[l];
     unsigned n = 0;
     int b = 0;
@@ -248,14 +260,21 @@ void picture_begin(scaler_t *s, const field_t *f) {
 }
 
 PER_WIDTH void lines_across(scaler_t *s, const field_t *f, int line0, int line1, int width) {
+    if (width == PIC_W) {
+        int l = line0;
+        for (; l + 1 < line1; l += 2)
+            across(f->y[l], s->across_y + l * width, f->y[l + 1], s->across_y + (l + 1) * width, &g_luma, PIC_W / GROUP);
+        if (l < line1) across(f->y[l], s->across_y + l * width, NULL, NULL, &g_luma, PIC_W / GROUP);
+    }
     for (int l = line0; l < line1; l++) {
         const size_t at = (size_t)l * width;
-        if (width == PIC_WIDE) across3(f->y[l], FIELD_W, s->across[0] + at);
-        else across(f->y[l], FIELD_W, s->across[0] + at, &g_luma, PIC_W / GROUP);
+        if (width == PIC_WIDE) across3(f->y[l], FIELD_W, s->across_y + at);
         find_text(s, l, width);
-        for (int p = 0; p < 2; p++)
-            if (width == PIC_WIDE) across3(f->c[p][l], FIELD_W / 2, s->across[1 + p] + at);
-            else across(f->c[p][l], FIELD_W / 2, s->across[1 + p] + at, &g_chroma, PIC_W / 2 / GROUP);
+        if (width == PIC_WIDE) {
+            for (int p = 0; p < 2; p++) across3(f->c[p][l], FIELD_W / 2, s->across_c[p] + at / 2);
+        } else {
+            across(f->c[0][l], s->across_c[0] + at / 2, f->c[1][l], s->across_c[1] + at / 2, &g_chroma, PIC_W / 2 / GROUP);
+        }
     }
 }
 ONE_WIDTH void across_43(scaler_t *s, const field_t *f, int line0, int line1) { lines_across(s, f, line0, line1, PIC_W); }
@@ -397,7 +416,7 @@ PER_WIDTH void text_blocks(const scaler_t *s, const field_t *f, int line, text_b
 
 PER_WIDTH void text_row(const scaler_t *s, const field_t *f, int row, const text_blocks_t *t, uint8_t *o, int width) {
     const uint8_t *q[4];
-    const taps_t k = row_taps(f, &s->text_taps[f->lower != 0][row], s->across[0], q, NULL, width);
+    const taps_t k = row_taps(f, &s->text_taps[f->lower != 0][row], s->across_y, q, NULL, width);
 #ifdef __ARM_NEON
     const vtaps_t v = vtaps(k);
 #endif
@@ -441,7 +460,7 @@ PER_WIDTH void rows_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_
         taps_t t[ROWS_MAX];
         uint8_t *o[ROWS_MAX];
         for (int j = 0; j < k; j++) {
-            t[j] = row_taps(f, &rt[j], s->across[0], r, &line, width);
+            t[j] = row_taps(f, &rt[j], s->across_y, r, &line, width);
             o[j] = y + (size_t)(row + j) * stride;
         }
 #ifdef __ARM_NEON
@@ -467,8 +486,8 @@ PER_WIDTH void rows_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_
         taps_t t[2];
         uint8_t *o[2];
         for (int j = 0; j < k; j++) {
-            t[j] = row_taps(f, &rt[j], s->across[1], r, NULL, width);
-            row_taps(f, &rt[j], s->across[2], q, NULL, width);
+            t[j] = row_taps(f, &rt[j], s->across_c[0], r, NULL, width / 2);
+            row_taps(f, &rt[j], s->across_c[1], q, NULL, width / 2);
             o[j] = uv + (size_t)(row + j) * stride;
         }
 #ifdef __ARM_NEON

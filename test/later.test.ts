@@ -21,3 +21,12 @@ test("a write that hangs holds up nobody, and what was handed over is written", 
   const r = spawnSync(join(BIN, "later_test"), [BIN], { encoding: "utf8", timeout: 20000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });
+
+test("radio.log separates stream events from ten-second performance windows", () => {
+  const bin = join(BIN, "flight_test");
+  execFileSync("cc", [
+    "-O2", "-Wall", "-Wextra", "-std=gnu11", "-DCVBS_OUT_YUV", "-I", join(DIR, "../../../device/sdk"),
+    "-o", bin, join(DIR, "flight_test.c"), "-lm", "-pthread",
+  ], { stdio: "inherit" });
+  execFileSync(bin, { timeout: 5000 });
+});

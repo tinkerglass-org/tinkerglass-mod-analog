@@ -70,12 +70,20 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `steady_black` | on | Each line takes the smoothed black level instead of its own back porch's: fewer bright and dark stripes on a weak link. Applies at once. |
 | `sync_flywheel` | on | Line and field syncs are taken only near where the camera's timing puts them, and missed ones are replaced by that prediction: at the edge of range the picture stays noisy but tears and jumps by rows or fields far less often (none in the bench test at -86 dB). Another timing (a camera or transmitter restarted) is taken after a few pulses agree on it. Off: any sync pulse is taken, as before. Measurements in [SYNC.md](SYNC.md). Applies at once. |
 | `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
+| `low_latency` | off | Experimental split decoder with time-based catch-up. Changing this restarts the picture. See [the test plan](PERFORMANCE.md). |
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain. Applies at once. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
 
+In the web app, **Mods > Analog FPV** shows the video standard, channel, signal and sync while receiving video.
+Estimated panel delay and viewer CPU appear after a fresh 10-second report. A dash means unavailable.
+One CPU core is 100%. Panel delay covers only the internal path to the display.
+The panel flags dropped fields, late rows and sample loss in the latest report.
+
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, signal, gain and
-the samples lost to the ring and to pauses, and each break of the stream with how long it was silent.
+the samples lost to the ring and to pauses, and each observed break of the stream with how long it was silent.
+A separate `perf` line records CPU time, USB frame throughput, queue peaks, overruns, field counts and internal line-to-panel timing.
+See [PERFORMANCE.md](PERFORMANCE.md) for units, limitations and the bench comparison plan.
 
 ### Gain
 

@@ -24,6 +24,7 @@ static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
 static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
 
 void settings_read(const char *path, analog_settings_t *s) {
+    s->low_latency = 0;
     s->wide = 1;
     s->combine = 2;
     s->shape = PIC_SHAPE_43;
@@ -45,6 +46,7 @@ void settings_read(const char *path, analog_settings_t *s) {
         char *v = strchr(line, '=');
         if (!v) continue;
         *v++ = 0;
+        if (!strcmp(line, "low_latency")) s->low_latency = on(v, 0);
         if (!strcmp(line, "bandwidth")) s->wide = !strncmp(v, "20", 2) ? 1 : !strncmp(v, "10", 2) ? 0 : s->wide;
         if (!strcmp(line, "antennas"))
             s->combine = !strncmp(v, "All", 3) ? 2 : !strncmp(v, "Two", 3) ? 1 : !strncmp(v, "Best", 4) ? 0 : s->combine;

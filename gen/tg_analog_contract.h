@@ -15,6 +15,10 @@
 #define TG_RECORD_NTSC_FPS_NUM 60000
 #define TG_RECORD_NTSC_FPS_DEN 1001
 
+#define TG_PANEL_STATUS "/data/tinkerglass/data/analog/analog.status"
+
+#define TG_PLAYBACK_BACKLOG_MS 12
+
 #define TG_CAPTURE_SERVER "/system/bin/dji_media_server"
 #define TG_CAPTURE_LIB "/system/lib64/libOmxLcdcWBSource.so"
 

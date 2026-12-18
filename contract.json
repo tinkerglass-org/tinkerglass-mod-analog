@@ -16,6 +16,13 @@
     "ntsc_fps_num": 60000,
     "ntsc_fps_den": 1001
   },
+  "panel": {
+    "status": "/data/tinkerglass/data/analog/analog.status"
+  },
+  "playback": {
+    "$comment": "Opt-in low latency mode. Trim only when buffered video spans more than this time.",
+    "backlog_ms": 12
+  },
   "capture": {
     "$comment": "DJI's screen capture, the source of its recordings (capture.c): the process and, in it, the library whose loop takes the panel's refreshes.",
     "server": "/system/bin/dji_media_server",

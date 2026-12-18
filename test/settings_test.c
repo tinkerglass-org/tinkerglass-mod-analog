@@ -51,6 +51,8 @@ static int click(int on) {
 }
 
 int main(void) {
+    CHECK(!from("").low_latency && !from("low_latency=invalid").low_latency);
+    CHECK(from("low_latency=1").low_latency && !from("low_latency=0").low_latency);
     analog_settings_t s;
     settings_read("/nonexistent/analog.conf", &s);
     CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_IMPULSES && s.temporal == 1 && s.shape == PIC_SHAPE_43);

@@ -298,8 +298,13 @@ int screen_push(screen_buf_t *sb) {
     pthread_mutex_unlock(&S.mu);
     int r = H.push_frame(S.disp, S.plane, b->fb);
     if (r) {
-        if (S.st.errors++ < 5) fprintf(stderr, "screen: push: %d\n", r);
-        screen_put_back(sb);
+        /* A rejected buffer cannot be used as the panel's front buffer. */
+        pthread_mutex_lock(&S.mu);
+        S.last = NULL;
+        b->state = FREE;
+        const uint32_t errors = ++S.st.errors;
+        pthread_mutex_unlock(&S.mu);
+        if (errors <= 5) fprintf(stderr, "screen: push: %d\n", r);
     }
     return r ? -1 : 0;
 }

@@ -25,3 +25,10 @@ test("the offset is learnt again after a change of gain", () => {
   const r = spawnSync(join(BIN, "offset_test"), { encoding: "utf8" });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });
+
+const haveA64 = ["aarch64-linux-gnu-gcc", "qemu-aarch64"].every(t => spawnSync("sh", ["-c", `command -v ${t}`]).status === 0);
+test("NEON offset correction matches all 256 phases and partial vectors", { skip: !haveA64 }, () => {
+  const bin = join(BIN, "offset_test_a64");
+  execFileSync("aarch64-linux-gnu-gcc", ["-O3", "-std=gnu11", "-static", "-o", bin, join(DIR, "offset_test.c"), "-lm"]);
+  execFileSync("qemu-aarch64", [bin], { timeout: 120000 });
+});

@@ -51,7 +51,7 @@
 #define IQP_SHIFT_MAX_PHASE8  9u    /* bits [15:9]: the largest shift that stays inside 16 bits */
 #define IQP_SHIFT_MAX_IQ44    12u   /* bits [15:12] */
 
-/* Every frame: this header, then `n` payload bytes (one per sample, oldest first) */
+/* Every frame: this header, then the format's payload for n samples, oldest first. */
 struct iqp_frame_hdr {
     uint32_t magic;     /* IQP_MAGIC */
     uint16_t seq;       /* frame counter, wraps */

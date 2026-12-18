@@ -64,7 +64,8 @@ extern int g_hold_lost;                 /* the setting hold_lost_lines */
 #define OSD_BLOCK 16
 typedef struct { int16_t line; uint8_t w[4]; } row_tap_t;    /* the filter's top line but one, weights */
 typedef struct {
-    uint8_t across[3][FIELD_H * PIC_WIDE];  /* Y, Cb, Cr; a line every `width` bytes */
+    uint8_t across_y[FIELD_H * PIC_WIDE];
+    uint8_t across_c[2][FIELD_H * PIC_WIDE / 2];  /* half as many Cb and Cr samples per line */
     uint8_t text[FIELD_H][PIC_WIDE / OSD_BLOCK];
     uint16_t white[2][FIELD_H];             /* per line: this field's and the one before */
     int h, lower, osd;                      /* osd > 0: the rule applies */

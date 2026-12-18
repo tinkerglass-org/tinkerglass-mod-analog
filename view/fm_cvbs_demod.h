@@ -245,6 +245,16 @@ int fm_cvbs_process_i16_strided(fm_cvbs_demod_t *d, const int16_t *iq, uint32_t 
  * on one demodulator instance. */
 int fm_cvbs_process_phase8(fm_cvbs_demod_t *d, const uint8_t *ph, uint32_t count);
 
+/* Preserve block boundaries, including a leading partial group. */
+#define CVBS_PIECE 2048u
+typedef struct {
+    int16_t samples[CVBS_PIECE + 16 + 1]; /* pending group and despike lookahead */
+    uint16_t n;
+    uint8_t first, pending;
+} cvbs_piece_t;
+void fm_cvbs_prepare(fm_cvbs_demod_t *front, const uint8_t *ph, uint32_t count, cvbs_piece_t *piece);
+int fm_cvbs_finish(fm_cvbs_demod_t *d, const cvbs_piece_t *piece);
+
 /* `count` samples are missing from the stream at this point: the receiver paused, or the
  * reader fell behind and skipped ahead. The line and field timing runs on across the gap,
  * so the picture neither tears nor rolls when the samples resume; the lines that fell into

@@ -41,9 +41,8 @@ void pair_phase(pair_t *p, const uint8_t *pl, int n, int lo, const uint8_t *lut,
     wa *= g; wb *= g;
     for (int k = 0; k < n; k++) {
         const uint8_t a = s[2 * k], b = (uint8_t)(s[2 * k + 1] + rot);
-        float zi = wa * g_cos[a] + wb * g_cos[b], zq = wa * g_sin[a] + wb * g_sin[b];
-        const float big = fmaxf(fabsf(zi), fabsf(zq));
-        if (big > 63.0f) { const float r = 63.0f / big; zi *= r; zq *= r; }
+        /* Both weights are positive and sum to LEVEL, so neither component can reach 63. */
+        const float zi = wa * g_cos[a] + wb * g_cos[b], zq = wa * g_sin[a] + wb * g_sin[b];
         const int32_t ii = (int32_t)lrintf(zi), qq = (int32_t)lrintf(zq);
         ph[k] = (uint8_t)iqp_phase_byte(((uint32_t)ii & 0xffffu) | ((uint32_t)qq << 16), 0u, lut);
     }
