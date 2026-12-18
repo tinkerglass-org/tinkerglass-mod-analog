@@ -29,7 +29,7 @@
 #include "n3gain.h"
 #include "n3cp_ap.h"
 #if TG_TUNE_LAYOUT == 2
-#include "dcf.h"
+#include "n3_fm8_dc.h"
 #include "n3_scan_slot.h"
 #include "n3_agc_step.h"
 #endif
@@ -1929,13 +1929,11 @@ static uint32_t usb_pool_widen_n3(void *dev)
  * beats ([A[k],B[k]]): same phase-invariant test as analog-n3 detect_dual_dup2. */
 static uint32_t g_pk_dup2;
 static uint32_t g_pk_dual, g_pk_n;
-static dcf_t    g_fm8_dcf_a, g_fm8_dcf_b;
+static struct n3_fm8_dc g_fm8_dc;
 static uint32_t g_probe_e, g_probe_o, g_probe_n, g_probe_w[4];
 static uint32_t g_dma_last; static uint64_t g_dma_total; static int g_dma_have;
 static uint32_t g_pause_last_tick, g_pause_gap, g_pause_dur;
 static uint64_t g_rd_total;
-static int32_t  g_fm8_dc_q10[4];
-static uint32_t g_fm8_ma[2];
 COLD static uint32_t fm8_probe_dup2(uint32_t base)
 {
     VTASK_DELAY(2);     /* let the 0x0c mux latch before probing the ring */
@@ -2006,13 +2004,10 @@ COLD static void run_fm8_stream_packed(void *dev, uint32_t a0, uint32_t a1, uint
               const uint32_t w0 = (wr0 - PK_RING_BASE) & ~31u;
               g_dma_total = w0; g_dma_last = w0; g_dma_have = 1; g_rd_total = 0u;
           } }
-        dcf_reset(&g_fm8_dcf_a);
-        dcf_reset(&g_fm8_dcf_b);
+        n3_fm8_dc_reset(&g_fm8_dc);
 #if TG_GAIN_LAYOUT == 2
         n3_ch0_stream_init();
 #endif
-        for (uint32_t i = 0; i < 4u; i++) g_fm8_dc_q10[i] = 0;
-        g_fm8_ma[0] = g_fm8_ma[1] = 0u;
     }
     const uint32_t ws = (dual && g_pk_dup2) ? 4u : 2u;
     const uint32_t boff = (dual && g_pk_dup2) ? 3u : 1u;
@@ -2197,25 +2192,7 @@ COLD static void run_fm8_stream_packed(void *dev, uint32_t a0, uint32_t a1, uint
             const uint32_t src = PK_RING_BASE + fit_rd;
             const uint32_t *const srcp = (const uint32_t *)(uintptr_t)src;
             const uint32_t cf0 = REG32(DWT_CYCCNT);
-            uint32_t ns = 0u, off = 0u;
-            while (off < n && ns < N3CP_MAX_SEG) {
-                uint32_t len = n - off;
-                if (len > 504u && ns < N3CP_MAX_SEG - 1u) len = 504u;
-                uint32_t cut = 0u;
-                const uint32_t *sp = srcp + off * ws;
-                const uint32_t da = dcf_update(sp, ws, len, &g_fm8_dcf_a, &g_fm8_dc_q10[0], &g_fm8_dc_q10[1], &g_fm8_ma[0], &cut);
-                if (cut) { len = cut < 16u ? 16u : cut; if (len > n - off) len = n - off; }
-                uint32_t db = 0u;
-                if (dual) {
-                    db = dcf_update(sp + boff, ws, len, &g_fm8_dcf_b, &g_fm8_dc_q10[2], &g_fm8_dc_q10[3], &g_fm8_ma[1], NULL);
-                    if (cut) dcf_note_cut(&g_fm8_dcf_b);
-                }
-                stg[ns][0] = len; stg[ns][1] = da; stg[ns][2] = db;
-                ns++; off += len;
-            }
-            stg_ma = ((g_fm8_ma[0] > 0xffffu ? 0xffffu : g_fm8_ma[0]) << 16) |
-                     (dual ? (g_fm8_ma[1] > 0xffffu ? 0xffffu : g_fm8_ma[1]) : 0u);
-            stg_ns = ns;
+            stg_ns = n3_fm8_dc_frame(&g_fm8_dc, srcp, n, ws, dual ? boff : 0u, stg, &stg_ma);
             s_rd = fit_rd; s_lost = lost; lost = 0u;
             staged = 1;
             cyc_fit += REG32(DWT_CYCCNT) - cf0;

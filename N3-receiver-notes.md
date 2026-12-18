@@ -6,23 +6,29 @@ at 3923a13. The sources and tests for both candidates under
 
 ## DC tracking
 
-Both trackers processed the same synthetic FM input from `test_s2_dcf.c`.
-The table gives the 95th percentile of the DC error magnitude divided by
-the local carrier radius. Lower is better. Use the fixture's `make` and
-`run` with stride 2, 504 samples per segment, p = 0.95 and relative error
-enabled. Skip the first 1024 samples as in the fixture. Use DCF_LONG for
-`s2_dcf.h` and a zeroed dcf_t with cut output for `hook/dcf.h`.
+The N3 FM8 path defaults to the existing pulse-aware tracker. For a comparison
+build, set `-DN3_CHORD_DCF=1` in the radio image's `cflags`. This selects the
+OpenN3Display 5/8-sample chord fit for both antennas. It weights low-radius
+sync samples separately and uses fixed segments without the default tracker's
+pulse cuts. The CP interface and its image are unchanged.
 
-| Fixture | Noise | Step | PR #28 | OpenN3Display |
+`test/n3_fm8_dc_test.c` replays synthetic input through the same frame
+segmentation and reset code as the viewer's receiver. Each run starts with
+zero DC, uses 7680-sample frames with 504-sample segments and skips the first
+1024 samples when scoring. The table gives the 95th percentile of centre
+error divided by the local radius. Lower is better.
+
+| Fixture | Noise | Step | Default | Chord fit |
 | --- | ---: | ---: | ---: | ---: |
-| PICTURE | 0.02 | 0.5 | 0.2314 | 0.0686 |
-| VSYNC | 0.005 | 0.3 | 1.9208 | 0.1982 |
-| PICTURE | 0.35 | 0.1 | 0.7330 | 0.2486 |
+| PICTURE | 0.02 | 0.5 | 0.2214 | 0.0830 |
+| VSYNC | 0.005 | 0.3 | 1.7157 | 0.1480 |
+| PICTURE | 0.35 | 0.1 | 0.7634 | 0.2889 |
 
-The largest difference occurs during vertical sync when the circle shrinks.
-These measurements cover synthetic input only. Before replacing the tracker,
-compare recorded streams, preserve the current cut handling and measure the
-cycle budget for two antennas on the target.
+The same first-lane errors were observed with one antenna and with two
+antennas at strides of two and four words. The synthetic signal does not
+establish picture quality or timing on hardware. Before changing the default,
+compare recorded streams with blanking pulses and measure cycle and stack
+headroom on the M7 for both ring layouts.
 
 ## Path alignment
 
