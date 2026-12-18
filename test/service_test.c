@@ -405,7 +405,8 @@ static void only_one(void) {
 
 /* After 20 MHz the radio gives 10 MHz nothing until it is loaded again */
 static void narrow_after_wide_gets_a_fresh_radio(void) {
-    start(R5, "good");                          /* 20 MHz: no settings file */
+    file("settings.conf", "bandwidth=20 MHz\n"); /* N3 defaults to 10 MHz */
+    start(R5, "good");
     CHECK(until("analog.status", "name=R5") && g_loads == 1);
     file("analog.cmd", "search all\n");
     CHECK(until("analog.status", "searched") && g_loads == 2);
