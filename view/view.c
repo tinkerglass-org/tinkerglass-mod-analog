@@ -9,6 +9,7 @@
  *                   right into the one that is on the panel
  *   pacing thread   the panel's refresh, kept just behind those lines         pace.h
  *   writing thread  the status and other small files on flash                later.h
+ *   text            another mod's lines drawn over the picture               overlay.c
  *   display         VIDEO0 plane below the stock UI                          screen.c
  */
 #include <fcntl.h>
@@ -29,6 +30,7 @@
 #include "settings.h"
 #include "load.h"
 #include "offset.h"
+#include "overlay.h"
 #include "pair.h"
 #include "mrc4.h"
 #include "iqlp.h"
@@ -45,6 +47,7 @@
 #include "service.h"
 #include "trim.h"
 #include "video.h"
+#include "tg_analog_contract.h"
 #include "tg_contract.h"
 
 
@@ -188,6 +191,20 @@ static void clock_keep(void) {
 static int g_learn;
 static int g_width = PIC_W, g_height = PIC_H;      /* the picture's, set before the HUD starts */
 
+/* A file of the mod's assets folder, which lies next to the folder this program is in */
+static int asset_path(char *out, size_t n, const char *name) {
+    char exe[256];
+    const ssize_t k = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (k <= 0) return -1;
+    exe[k] = 0;
+    char *s = strrchr(exe, '/');
+    if (!s) return -1;
+    *s = 0;
+    if (!(s = strrchr(exe, '/'))) return -1;
+    *s = 0;
+    return snprintf(out, n, "%s/assets/%s", exe, name) < (int)n ? 0 : -1;
+}
+
 static const char *shape_name(int shape) {
     return shape == PIC_SHAPE_169 ? "16:9" : shape == PIC_SHAPE_2X ? "Native 2x" : "4:3";
 }
@@ -215,6 +232,7 @@ static void *scaler(void *arg) {
 
         field_t *f = &P.f[i];
         picture_begin(&s, f);
+        overlay_update();
         screen_buf_t *b = NULL;
         int lines = 0, rows = 0, state;
         uint64_t busy = 0;
@@ -246,6 +264,7 @@ static void *scaler(void *arg) {
                     const int r = state == SHOW && l >= have ? g_height : picture_ready(&s, f, rows, l);
                     if (r > rows) {
                         picture_down(&s, f, b->y, b->uv, b->stride, rows, r);
+                        overlay_rows(b->y, b->uv, b->stride, rows, r);
                         if (chase) screen_rows(b, rows, r);
                         if (follow) {
                             const double t = (double)now_us();
@@ -936,7 +955,13 @@ int main(int argc, char **argv) {
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
     int h, v;
-    if (g_status) beside_status(g_clock, sizeof g_clock, "radio-clock");
+    if (g_status) {
+        char text[300], font[300];
+        beside_status(g_clock, sizeof g_clock, "radio-clock");
+        beside_status(text, sizeof text, TG_ANALOG_OSD_FILE);
+        if (asset_path(font, sizeof font, "osd.tgf") || overlay_open(font, text, g_width, g_height))
+            fprintf(stderr, "overlay: no text over this picture\n");
+    }
     clock_read();
     pace_init(&G.p, skew_now(&g_skew));
     G.p.lock = g_chase && trim_open() == 0;

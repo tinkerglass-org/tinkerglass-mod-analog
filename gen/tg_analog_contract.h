@@ -2,6 +2,8 @@
 #ifndef TG_ANALOG_CONTRACT_H
 #define TG_ANALOG_CONTRACT_H
 
+#define TG_ANALOG_OSD_FILE "osd"
+
 #define TG_RECORD_DCIM "/mnt/media_rw/sdcard0/DCIM"
 #define TG_RECORD_PREFIX "DJI_"
 #define TG_RECORD_SUFFIX ".MOV"

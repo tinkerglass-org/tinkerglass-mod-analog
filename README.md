@@ -309,6 +309,16 @@ npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, pic
 On the goggles `bin/analog_view -f 5843` shows a channel and prints its statistics every 2 s (leave analog first);
 `analog_view load <hook>` and `analog_view stock` restart the radio with the hook or without.
 
+## Text from other mods
+
+A mod that has something to say over the picture (the ELRS Backpack's OSD messages, say a race timer's) fills the file `osd` in
+the mod's data directory ([view/osd_file.h](view/osd_file.h): a grid of 50 by 18 printable ASCII characters and a sequence
+number, odd while it is written), and the viewer draws it over the picture ([view/overlay.c](view/overlay.c)); nothing is drawn
+while it is empty or absent. The cells are 28 by 56 px, or 24 by 48 for pictures too small for that (Native 2x), and the grid is
+centred on the picture. The font, Atkinson Hyperlegible Mono (SIL OFL), is `assets/osd.tgf`; its licence is in
+[THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES). Another mod that writes the file keeps its own copy of `osd_file.h`: the format has
+to be changed on both sides.
+
 ## Reception HUD
 
 Antennas with their bars, channel, signal level and goggles battery (`view/hud.c`, drawn by `view/g3_analog_hud.h`).

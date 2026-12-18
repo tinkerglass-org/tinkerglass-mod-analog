@@ -1,5 +1,9 @@
 {
   "$comment": "The analog mod's own values; docs/mods.md \"A mod's own contract\".",
+  "analog_osd": {
+    "$comment": "Text another mod leaves in the data directory (view/osd_file.h), shown over the picture (view/overlay.c): the OSD messages of the ELRS Backpack mod.",
+    "file": "osd"
+  },
   "record": {
     "$comment": "DJI's recordings (record.c, movtime.c): DJI_nnnn.MOV in DCIM's folders on the SD card, as DJI's media service names them. After a recording of ours stops, its files get frame times that add up to the time it took: they are looked for until settle_ms after the stop, and one of fewer than min_frames frames, or whose frames do not last the time between the presses within slack_ms for a whole number of fields (frames lost), is left as it is.",
     "dcim": "/mnt/media_rw/sdcard0/DCIM",

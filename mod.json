@@ -48,10 +48,12 @@
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
     "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal",
-    "shows a reception HUD of antennas, signal bars and channel over the analog picture, through core.display's overlay card"
+    "shows a reception HUD of antennas, signal bars and channel over the analog picture, through core.display's overlay card",
+    "draws over its picture the text another mod leaves for it (the ELRS Backpack's OSD messages)"
   ],
   "assets": [
     "assets/icon.rgba",
+    "assets/osd.tgf",
     "assets/tile.rgba"
   ],
   "build": {
