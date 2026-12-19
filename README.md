@@ -135,6 +135,9 @@ The measurements in the other chapters are the Goggles 3's.
   that died, and the next picture after a service that did.
 - **Menu.** DJI's UI has no More menu on the N3. The tinkerglass console is the first row of the main menu (middle button), so where
   this file says More > tinkerglass, it is **tinkerglass** there.
+- **Picture.** Brightness above 220 of 255 goes through a soft knee (slope 37/64): white at 100 IRE shows at 240 and 255 is
+  reached at about 110 IRE, so a camera's over-white sky and lights keep some detail instead of clipping. The Goggles 3 are
+  unchanged.
 - **2.4 GHz.** DJI's module stays on: how to put it to sleep is not known here. Keep the goggles some metres from a 2.4 GHz
   transmitter's antenna and check the link before take-off.
 
