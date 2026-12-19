@@ -34,6 +34,7 @@
  */
 
 #include "fm_cvbs_demod.h"
+#include "../gen/tg_analog_contract.h"
 #include <string.h>
 
 #if defined(__aarch64__) && !defined(CVBS_NO_NEON)
@@ -781,6 +782,23 @@ static inline void yuv16(uint8x16_t b, uint8x16_t g, uint8x16_t r, uint8_t *y, u
 #define PX_OUT_T uint32_t *
 #endif
 
+#if TG_TUNE_LAYOUT == 2
+/* N3: keep highlight detail above 100 IRE with a soft knee instead of clipping white at 255. */
+#define LUMA_KNEE_Q6    (220 * 64)
+#define LUMA_KNEE_SLOPE 37          /* 37/64 = 0.578: 100 IRE -> 240, 110 IRE -> 255 */
+#if CVBS_NEON
+#define HIGH_LIGHTSD8(yv) do { \
+            const int16x8_t lk_ = vdupq_n_s16(LUMA_KNEE_Q6); \
+            const int16x8_t ov_ = vsubq_s16(vmaxq_s16((yv), lk_), lk_); \
+            const int16x8_t cp_ = vqrdmulhq_s16(ov_, vdupq_n_s16(LUMA_KNEE_SLOPE * 512)); \
+            (yv) = vqaddq_s16(vsubq_s16((yv), ov_), cp_); } while (0)
+#else
+#define HIGH_LIGHTSD8(yv) do { (void)0; } while (0)
+#endif
+#else
+#define HIGH_LIGHTSD8(yv) do { (void)0; } while (0)
+#endif
+
 static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
                         const int16_t *db, PX_OUT_T row)
 {
@@ -798,6 +816,7 @@ static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr,
             const int16x8_t yn = vreinterpretq_s16_u8(vqtbl2q_u8(t, vaddq_u8(ix, two))); \
             int16x8_t yv = vqaddq_s16(ya, vqrdmulhq_s16(vqsubq_s16(yn, ya), vld1q_s16(c->w[g]))); \
             yv = vqrdmulhq_s16(vqshlq_s16(vqsubq_s16(yv, blank), sy), my); \
+            HIGH_LIGHTSD8(yv); \
             if (dr) { \
                 const uint8x16_t cx = vld1q_u8(c->cidx[g]); \
                 const int cb = c->cbase[g]; \
@@ -840,6 +859,9 @@ static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr,
             const int16_t *p = yb + c->base[g] + (c->idx[g][2 * j] >> 1);
             int32_t yv = qadd16(p[0], q15mul(qsub16(p[1], p[0]), c->w[g][j]));
             yv = q15mul(qshl16(qsub16(yv, c->blank), c->sy), c->my);
+#if TG_TUNE_LAYOUT == 2
+            if (yv > LUMA_KNEE_Q6) yv = LUMA_KNEE_Q6 + (((yv - LUMA_KNEE_Q6) * LUMA_KNEE_SLOPE + 32) >> 6);
+#endif
             uint32_t r8, g8, b8;
             if (dr) {
                 const int ck = c->cbase[g] + (c->cidx[g][2 * j] >> 1);
