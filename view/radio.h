@@ -6,6 +6,7 @@
 #define ANALOG_RADIO_H
 #include <stdint.h>
 #include "iq_pack.h"
+#include "../gen/tg_analog_contract.h"
 
 #define RADIO_RATE      15360000u
 #define RADIO_PRIO      40              /* its thread, real-time: above those its frames go to (view.c, first_in_line) */
@@ -34,6 +35,7 @@ typedef struct {
      * cycles, and how long the stream had been silent when it last broke */
     uint64_t ring_lost, paused, pack_cycles, packed, usb_cycles;
     double lat_us; uint32_t lat_n; float lat_least;    /* the radio's own delay, ring to USB (iqp_stats.lat): sum, frames, least */
+    uint32_t cp_most, align, gain_again;        /* the Goggles N3's hook (struct iqp_stats) */
     uint32_t pauses, gains, silent_ms;
 } radio_stats_t;
 
@@ -42,7 +44,7 @@ int  radio_hooked(void);                /* only looks */
 int  radio_park(int wait_ms, const volatile int *stop);     /* just after its start: its search away from O4's channels */
 int  radio_ready(void);                 /* the hook, and the firmware's tables are filled in */
 int  radio_tune(int mhz);               /* only while not streaming */
-#define RADIO_ALL       0x0f            /* the radio sends the best antenna, millisecond by millisecond (IQP_FMT_ANT) */
+#define RADIO_ALL       TG_ANTS_MASK    /* the platform's receivers; with meter support the hook sends the best one / pair */
 int  radio_start(int antennas, uint32_t flags);     /* RADIO_ALL, or 1, 2, 4 or 8 for one of them */
 /* Receive gain in dB on the radio's own scale. While streaming a change costs no samples (a few lines); at 20 MHz about
  * one in 500-1000 stalls the radio, which then restarts (radio.c) */

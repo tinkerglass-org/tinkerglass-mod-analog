@@ -157,8 +157,9 @@ static int video(int mhz, int gain, double *offset, int *last_mhz, int *last_gai
         }
         wait_epoch = 0;
         if (f->u.h.lost) fm_cvbs_skip(&d, f->u.h.lost);
+        const uint8_t *ph = f->u.bytes + sizeof f->u.h;
         for (uint32_t o = 0; o < f->u.h.n; o += 4096)
-            fm_cvbs_process_phase8(&d, f->u.bytes + sizeof f->u.h + o, f->u.h.n - o < 4096 ? f->u.h.n - o : 4096);
+            fm_cvbs_process_phase8(&d, ph + o, f->u.h.n - o < 4096 ? f->u.h.n - o : 4096);
         samples += f->u.h.n;
         radio_done();
     }

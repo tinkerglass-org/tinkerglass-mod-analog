@@ -259,7 +259,7 @@ before(() => {
   execFileSync("cc", [
     "-O1", "-Wall", "-Wextra", "-Wno-unused-function", "-std=gnu11", "-D_GNU_SOURCE",
     "-I", join(DIR, "../../../device/sdk"), "-I", MOD, "-I", join(MOD, "view"),
-    "-o", join(BIN, "scan_live_test"), slC, "-lm",
+    "-o", join(BIN, "scan_live_test"), slC, join(MOD, "view/iqlp.c"), "-lm",
   ], { stdio: "inherit" });
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
