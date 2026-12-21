@@ -37,8 +37,9 @@
                                          * (2026-12-18, v0.5.0). Since then the rows come sooner, but the radio's few late frames
                                          * do not: 0.1 % in flight, 0.2 to 0.3 % on the bench. With a clock that follows, that is
                                          * how many have rows shown a refresh late. A median row waits about 0.8 ms longer than the latest. Seen blind at 0.75: nothing */
-#define PACE_AHEAD_SMALL 400.0          /* with the radio's small pieces (IQP_F_CP_OFFLOAD), whose late ones are fewer: 0.08 % of the fields, by
-                                         * 0.11 ms at most; none at 750, 0.36 % at 300 (bench, strong signal, 2026-12-19) */
+#define PACE_AHEAD_SMALL 750.0          /* raised from 400 us after live G3 flight logs (2026-12-21, Native 2x, 290 s clear,
+                                         * 0.00 % loss): 400 us tore 248 fields (8.6/10 s, median late 0.56 ms, max 1.05 ms;
+                                         * 23/29 windows <= 0.75 ms) */
 #define PACE_LATE    600.0              /* closer by this than the aim, or further than that: set it again */
 #define PACE_FAR     6000.0
 #define PACE_NEAR    2500.0             /* instead of that when a new picture begins: then a blink costs least */
