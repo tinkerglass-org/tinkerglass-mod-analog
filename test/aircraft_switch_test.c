@@ -22,6 +22,8 @@ int stock_ui_analog(void) { return analog_on; }
 void stock_ui_row(int row) { told_row = row; }
 static int flies, refusals;
 int stock_ui_flying(void) { return flies; }
+static const char *blind;
+const char *stock_ui_blind(void) { return blind; }
 void stock_ui_refuse(void) { refusals++; }
 void *stock_ui_icon(void) { return NULL; }
 
@@ -259,7 +261,11 @@ int main(void)
     press(&rows[2]);
     CHECK(refusals == 1 && dismissed_posts == 1 && access(enter, F_OK) != 0 && access(menu, F_OK) != 0,
           "an armed aircraft: nothing is asked for, the reason is shown, the menus close");
-    flies = 0;
+    flies = 0; blind = "no symbol"; dismissed_posts = 0;
+    press(&rows[2]);
+    CHECK(refusals == 2 && dismissed_posts == 1 && access(enter, F_OK) != 0 && access(menu, F_OK) != 0,
+          "nobody can tell whether an aircraft is armed: refused the same way");
+    blind = NULL;
 
     /* ---- pressing an aircraft is stock behaviour ---- */
     dismissed_posts = 0;

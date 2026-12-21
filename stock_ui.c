@@ -238,7 +238,7 @@ static void *g_product, *g_product_class;
 EXPORT void DeviceMiscProductType_OnSetValue(void *self, int type)
 {
     REAL(void, DeviceMiscProductType_OnSetValue, void *, int);
-    if (t_commit && stock_ui_analog() && g_auto_object && request_digital()) {
+    if (t_commit && stock_ui_analog() && g_auto_object && g_product && request_digital()) {
         g_type = type;
         __atomic_store_n(&g_type_waits, 1, __ATOMIC_RELEASE);
         return;
@@ -257,8 +257,10 @@ EXPORT void DuStatusMenuUavSwitchDataSource_onCommit(void *self, void *box)
 static void set_type(void *arg)
 {
     (void)arg;
+    void *product = g_auto_object && g_product ? g_auto_object(g_product, g_product_class) : NULL;
+    if (!product) { TG_LOG(H, TG_WARN, "the radio is back, but aircraft type %d cannot be set", g_type); return; }
     TG_LOG(H, TG_INFO, "the radio is back: switching to aircraft type %d", g_type);
-    DeviceMiscProductType_OnSetValue(g_auto_object(g_product, g_product_class), g_type);
+    DeviceMiscProductType_OnSetValue(product, g_type);
 }
 
 static void watch_aircraft(void *root);
@@ -426,7 +428,9 @@ static void stay_awake(int on)
 
 /* ---- is an O4 aircraft flying? (UI thread, 4 times a second) --------------
  * DJI's own summary for the OSD. Seen with an O4 Pro: it follows arming and disarming within half a second. */
-static int g_flying;
+static int g_flying, g_known;
+static int g_ready;                     /* stock_ui_start(), on its own thread, has looked up what the UI thread uses here */
+static const char *g_blind = "the UI's symbols are not looked up yet";     /* atomic: why nobody can tell, NULL: we can */
 static struct { void *status, *status_class; int (*connected)(void *), (*motors)(void *); } A;
 
 static int64_t mono_ms(void)
@@ -438,6 +442,8 @@ static int64_t mono_ms(void)
 
 static void toast_again(void *root)
 {
+    /* a refusal is still a refusal where the toast cannot be shown */
+    if (!__atomic_load_n(&g_ready, __ATOMIC_ACQUIRE) || !U.count || !U.at || !U.notes || !U.toast || !U.toast_event) return;
     void *t = child(child(root, U.notes, 0), U.toast, 0);
     if (t) U.toast_event(t, t);
 }
@@ -446,14 +452,20 @@ static void watch_aircraft(void *root)
 {
     static int64_t next, until;
     const int64_t now = mono_ms();
-    if (now < next || !A.motors || !g_auto_object || !root || !child(root, U.osd, 0)) return;
-    next = now + 250;
+    /* not while stock_ui_start() is still looking its symbols up on the other thread */
+    if (!__atomic_load_n(&g_ready, __ATOMIC_ACQUIRE) || now < next || !root) return;
+    /* a refusal's text goes after its time, also where the aircraft cannot be watched */
     if (g_refused && now >= g_refused) { g_refused = 0; toast_again(root); }
+    if (stock_ui_blind() || !child(root, U.osd, 0)) return;
+    next = now + 250;
     void *s = g_auto_object(A.status, A.status_class);      /* with analog on there is no aircraft, unless that failed */
     __atomic_store_n(&g_flying, s ? stock_ui_is_flying(A.connected(s) & 0xff, A.motors(s) & 0xff, now, &until) : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_known, 1, __ATOMIC_RELEASE);
 }
 
 int stock_ui_flying(void) { return __atomic_load_n(&g_flying, __ATOMIC_RELAXED); }
+int stock_ui_flying_known(void) { return __atomic_load_n(&g_known, __ATOMIC_ACQUIRE); }
+const char *stock_ui_blind(void) { return __atomic_load_n(&g_blind, __ATOMIC_ACQUIRE); }
 
 static void refuse_with(const char *why)
 {
@@ -463,7 +475,7 @@ static void refuse_with(const char *why)
     if (root && U.toast_event) toast_again(root);
 }
 
-void stock_ui_refuse(void) { refuse_with(ARMED); }
+void stock_ui_refuse(void) { refuse_with(stock_ui_blind() ? STOCK_UI_BLIND_TEXT : ARMED); }
 
 static void refuse_now(void *arg)
 {
@@ -591,6 +603,25 @@ void *stock_ui_icon(void)
 
 /* ---- */
 
+/* Everything watch_aircraft() and toast_again() use is looked up: hand it to the UI thread. Where a part is missing nobody can
+ * tell whether an O4 aircraft is armed: analog is not entered then (stock_ui_blind), so the radio is never taken from one in
+ * flight. Flying stays 0: putting a radio back is never held up by it. */
+static void publish_aircraft(void)
+{
+    static char why[160];
+    const char *miss = !U.count ? "CoreGroup_CountViews" : !U.at ? "CoreGroup_GetViewAtIndex" : !U.osd ? "__vmt_DuOSDView"
+                     : !g_auto_object ? "EwGetAutoObject" : !A.status ? "DuOSDgCommonStatus"
+                     : !A.status_class ? "__vmt_DuOSDCommonStatus" : !A.connected ? "DuOSDCommonStatus_OnGetIsUavConnectedProp"
+                     : !A.motors ? "DuOSDCommonStatus_OnGetIsMotorUpProp" : NULL;
+    if (miss) {
+        snprintf(why, sizeof why, "this firmware's UI has no %s, so nobody can tell whether an O4 aircraft is armed", miss);
+        TG_LOG(H, TG_WARN, "analog will be refused: %s", why);
+    }
+    __atomic_store_n(&g_blind, miss ? why : NULL, __ATOMIC_RELEASE);
+    if (miss) __atomic_store_n(&g_known, 1, __ATOMIC_RELEASE);      /* known: that it never will be */
+    __atomic_store_n(&g_ready, 1, __ATOMIC_RELEASE);
+}
+
 /* From the entry worker, when libew_gls.so is loaded */
 void stock_ui_start(const tg_host *host)
 {
@@ -609,16 +640,16 @@ void stock_ui_start(const tg_host *host)
     S(g_set_visible, "CoreGroup__OnSetVisible"); S(g_new_str, "EwNewStringAnsi");
     S(g_share_str, "EwShareString"); S(g_set_frame, "MxBindableMenuItemIndexedImageValue_OnSetValueRef");
 #undef S
+    *(void **)&g_auto_object = tg_sym("EwGetAutoObject");     /* the armed check needs it too */
     if (tg_sym("DeviceMiscgProductType") && tg_sym("__vmt_DeviceMiscProductType")) {
         g_product = tg_sym("DeviceMiscgProductType");
         g_product_class = tg_sym("__vmt_DeviceMiscProductType");
-        *(void **)&g_auto_object = tg_sym("EwGetAutoObject");
     }
     A.status = tg_sym("DuOSDgCommonStatus");
     A.status_class = tg_sym("__vmt_DuOSDCommonStatus");
     *(void **)&A.connected = tg_sym("DuOSDCommonStatus_OnGetIsUavConnectedProp");
     if (A.status && A.status_class && A.connected) *(void **)&A.motors = tg_sym("DuOSDCommonStatus_OnGetIsMotorUpProp");
-    if (!A.motors) TG_LOG(H, TG_WARN, "this UI does not tell whether an aircraft is armed");
+    publish_aircraft();
     U.idle = tg_sym("DuPowerManagementgIdleManager");
     U.idle_class = tg_sym("__vmt_DuPowerManagementIdleManager");
     *(void **)&U.idle_state = tg_sym("MxPowerManagementIdleManager_OnGetState");

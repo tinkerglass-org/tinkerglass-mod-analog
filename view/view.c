@@ -606,6 +606,7 @@ static void clean(const radio_frame_t *r) {
     static uint32_t lost;
     lost += r->u.h.lost;
     if (!r->u.h.n) return;
+    if (r->u.h.n > OFFSET_BLOCK) { lost += r->u.h.n; return; }      /* more than a block holds: no radio of ours sends it */
     const uint8_t *src = r->body;
     block_t *b = &C.b[C.wr % BLOCKS];
     b->n = r->u.h.n; b->ant = (int)IQP_FMT_ANT(r->u.h.fmt); b->lost = lost; b->epoch = r->gain_epoch; b->ideal = skew_ideal(&g_skew);
@@ -810,7 +811,7 @@ static uint32_t g_owed;                 /* samples frame_direct had no room for;
 static void frame_in(radio_frame_t *r) {
     pthread_mutex_lock(&C.mu);
     r->u.h.lost += g_owed; g_owed = 0;
-    g_lost += r->u.h.lost;
+    g_lost += r->u.h.lost + (r->u.h.n > OFFSET_BLOCK ? r->u.h.n : 0u);       /* clean() drops those */
     if (r->u.h.n) {
         const uint32_t pk = r->u.h.peak;
         g_ant = (int)IQP_FMT_ANT(r->u.h.fmt);

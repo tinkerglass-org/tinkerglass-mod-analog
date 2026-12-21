@@ -47,7 +47,9 @@
 
 #define ENTER_FRESH_MS 5000
 #define POLL_MS 250
+#define LEAVE_TRIES 40          /* 10 s of rounds for the way back to O4 */
 #define START_AFTER_S 5
+#define KNOWN_WAIT_ROUNDS (60 * 1000 / POLL_MS)     /* for the UI to say whether an O4 aircraft is armed, before analog is resumed */
 
 /* Standard 5.8 GHz band letters (channels.c has the full table). */
 static const char *const BANDS[11] = { "A","B","E","F","R","L","D","U","O","H","X" };
@@ -250,6 +252,24 @@ static char g_enter[192], g_menu[192], g_launch[192], g_leave[192];
 static char g_flying[192];
 static char g_lock[192], g_radio[192], g_view[300], g_hook[300], g_out[300], g_home[300];
 
+/* The worker's own: a leave that is still tried (its rounds, and whether its command went), the rounds left to resume
+ * analog while the UI is asked whether an O4 aircraft is armed, and those left to write mode=0 after a refused resume */
+static int g_leave_tries, g_leave_sent, g_resume, g_digital;
+static int g_no_resume;     /* the resume was refused: analog does not come back by itself until a newer choice */
+static struct timespec g_leave_at;      /* when the aircraft was chosen that a leave is tried for */
+/* Analog was on last: the UI starts as analog instead of looking for O4 until the service runs. Rounds
+ * left, in case it never does. */
+static int g_coming;
+
+/* A newer ANALOG was taken: a leave still being tried must not write mode=0 after it */
+static void leave_give_way(void)
+{
+    if (!g_leave_tries) return;
+    unlink(g_leave);
+    g_leave_tries = g_leave_sent = 0;
+    TG_LOG(H, TG_INFO, "leaving analog gave way to a newer ANALOG");
+}
+
 /* One consumed press. Returns 0 on a clean decision, -1 when nothing should
  * happen (the files are consumed either way: a press is a press). */
 static int entry_step(void)
@@ -285,6 +305,8 @@ static int entry_step(void)
     case E_TUNE:
         tune_cmd(line, sizeof line, &c);
         if (cmd_append(g_cmd, line) == 0 && conf_set_mode(g_conf, "1") == 0) {
+            leave_give_way();
+            g_digital = g_no_resume = 0;
             TG_LOG(H, TG_INFO, "entry: tuned %s%d %d MHz at once",
                    BANDS[c.band], c.channel + 1, c.freq);
             return 0;
@@ -293,6 +315,7 @@ static int entry_step(void)
         return -1;
     case E_LIST:
         if (launch_app(g_launch, NULL) == 0) {
+            leave_give_way();
             TG_LOG(H, TG_INFO, "entry: %s, the channel list", c.mode ? "already analog" : "first entry");
             return 0;
         }
@@ -308,12 +331,30 @@ static int entry_step(void)
  * refresh keeps the UI's own record straight. */
 static void leave_step(void)
 {
-    if (access(g_leave, F_OK) != 0) return;
-    unlink(g_leave);
-    if (cmd_append(g_cmd, "set-mode digital") == 0 && conf_set_mode(g_conf, "0") == 0)
+    struct stat st;
+    if (stat(g_leave, &st) != 0) { g_leave_tries = g_leave_sent = 0; return; }
+    /* ANALOG pressed since: the newer choice wins, and a late mode=0 must not undo it. Once entry_step() has taken
+     * the press it gives way there (leave_give_way), as the marker of the press is gone then. */
+    if (g_leave_tries && access(g_enter, F_OK) == 0) { leave_give_way(); return; }
+    /* An aircraft chosen again: analog may have been on in between, so the command goes again */
+    if (st.st_mtim.tv_sec != g_leave_at.tv_sec || st.st_mtim.tv_nsec != g_leave_at.tv_nsec) g_leave_sent = 0;
+    g_leave_at = st.st_mtim;
+    /* The marker stays until both are written: a lock that is busy for a moment (files_lock: half a second) must not
+     * lose the way back to O4. The command goes once; only what failed is tried again. */
+    if (!g_leave_sent) g_leave_sent = cmd_append(g_cmd, "set-mode digital") == 0;
+    if (g_leave_sent && conf_set_mode(g_conf, "0") == 0) {
+        unlink(g_leave);
+        g_leave_tries = g_leave_sent = 0;
         TG_LOG(H, TG_INFO, "an aircraft was chosen: the radio goes digital");
-    else
-        TG_LOG(H, TG_WARN, "the leave command could not be written");
+        return;
+    }
+    if (++g_leave_tries < LEAVE_TRIES) {
+        if (g_leave_tries == 1) TG_LOG(H, TG_WARN, "the leave command could not be written: again in the next round");
+        return;
+    }
+    unlink(g_leave);
+    TG_LOG(H, TG_ERROR, "the leave %s could not be written in %d tries", g_leave_sent ? "conf" : "command", LEAVE_TRIES);
+    g_leave_tries = g_leave_sent = 0;
 }
 
 static int service_runs(void)
@@ -352,19 +393,21 @@ static void service_start(void)
     if (pid > 0) waitpid(pid, NULL, 0);
 }
 
-/* The camera view stays on: the command goes, and a radio still ours goes back to stock (that needs no screen) */
-static void refuse_start(const char *last, int ours)
+/* No analog now (the camera view stays on, or nobody can tell whether an aircraft is armed): the command goes, and a radio
+ * still ours goes back to stock (that needs no screen). why: for the pilot. 0: not yet, the lock is busy */
+static int refuse_start(const char *last, int ours, const char *why)
 {
     static char text[65536];
     char now[96];
     const int lock = files_lock(g_cmd);
-    if (lock < 0) return;
+    if (lock < 0) return 0;
     last_line(read_file(g_cmd, text, sizeof text) > 0 ? text : "", now, sizeof now);
     if (!strcmp(now, last)) unlink(g_cmd);              /* else there is a newer one */
     if (files_missing(g_cmd)) files_mode_locked(g_conf, 0, 0);
     close(lock);
     if (ours && cmd_append(g_cmd, "set-mode digital") != 0) TG_LOG(H, TG_WARN, "the radio could not be sent back to digital");
-    stock_ui_refuse_later("Close the camera view (double tap), then select Analog again");
+    stock_ui_refuse_later(why);
+    return 1;
 }
 
 /* Starts in a row without a picture or a search: something kills it at once, and the rest is left to a power cycle */
@@ -388,6 +431,43 @@ static int clean_exit_ack(const char *status, int changed)
     return changed && (works(status) || !strncmp(status, "state=digital\n", 14));
 }
 
+#define NOT_TOLD "the UI did not tell in time whether an aircraft is armed"
+
+/* After a refused resume the conf says digital too, so that the UI's record and the next start agree with the radio.
+ * A busy lock is tried again in the next rounds; a newer choice (a command) ends it. */
+static void digital_step(void)
+{
+    if (!g_digital) return;
+    if (!files_missing(g_cmd) || conf_set_mode(g_conf, "0") == 0) { g_digital = 0; return; }
+    if (--g_digital == 0) TG_LOG(H, TG_WARN, "the conf could not be set to digital");
+}
+
+static void refuse_resume(const char *why)
+{
+    TG_LOG(H, TG_WARN, "analog was on last, but %s: the radio stays with O4", why);
+    g_resume = g_coming = 0;
+    g_no_resume = 1;
+    g_digital = LEAVE_TRIES;
+    digital_step();
+}
+
+/* After a killed service, analog comes back by itself too (S_RESUME). Not while the UI has yet to tell whether an O4
+ * aircraft is armed: resume_step() waits for it, or, where the service outlived a restart of the UI, the rounds here. Nor
+ * while an aircraft just chosen is still waiting for leave_step(). Once refused, the radio goes back to digital (S_START
+ * without a command), whatever the conf says, until a newer choice. known: read before what act was decided on. */
+static service_act_t resume_gate(service_act_t act, int known)
+{
+    static int rounds;
+    if (act != S_RESUME) return act;
+    if (g_resume || access(g_leave, F_OK) == 0) return S_NOTHING;
+    if (!g_no_resume && !known) {
+        if (++rounds < KNOWN_WAIT_ROUNDS) return S_NOTHING;
+        rounds = 0;
+        refuse_resume(NOT_TOLD);
+    }
+    return g_no_resume ? S_START : act;
+}
+
 static void service_step(void)
 {
     static char text[65536], conf[8192], status[512];
@@ -401,6 +481,7 @@ static void service_step(void)
         have_st = 0;
     }
     int cmd = read_file(g_cmd, text, sizeof text) > 0;
+    if (cmd) g_no_resume = 0;           /* a newer choice than the refused resume */
     int ours = read_file(g_radio, mark, sizeof mark) > 0 &&
                read_file("/proc/sys/kernel/random/boot_id", boot, sizeof boot) > 0 && !strcmp(mark, boot);
     if (!cmd && !ours) return;
@@ -413,6 +494,7 @@ static void service_step(void)
     }
     last_line(cmd ? text : "", last, sizeof last);
     if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
+    const int known = stock_ui_flying_known();      /* first: a flying of 0 read before the UI told says nothing */
     service_act_t act = decide_service(last, ours, stock_ui_flying(), conf);
     if (act == S_DROP) {
         const int lock = files_lock(g_cmd);
@@ -423,12 +505,19 @@ static void service_step(void)
         close(lock);
         return;
     }
+    act = resume_gate(act, known);
     if (act == S_NOTHING) return;
+    /* The channel list and the quick bar ask for analog too, and only know of an armed aircraft (FILES_FLYING) */
+    const char *blind = known ? stock_ui_blind() : NULL;
+    if (blind && wants_screen(act, last)) {
+        if (refuse_start(last, ours, STOCK_UI_BLIND_TEXT)) TG_LOG(H, TG_WARN, "analog refused: %s", blind);
+        return;
+    }
     /* DJI's camera view has the planes the picture needs (see_through.c) */
     const int clear = wants_screen(act, last) ? see_through_clear() : SEE_THROUGH_GO;
     if (clear == SEE_THROUGH_WAIT) return;
     if (clear == SEE_THROUGH_REFUSE) {
-        refuse_start(last, ours);
+        refuse_start(last, ours, "Close the camera view (double tap), then select Analog again");
         return;
     }
     if (act == S_RESUME) {
@@ -458,10 +547,6 @@ static void no_signal(const char *status, char *out, size_t n)
     snprintf(out, n, "No video signal on %.*s (%d MHz). Check the video transmitter or select another channel in " ANALOG_PAGE,
              ch ? (int)strcspn(ch, "\n") : 0, ch ? ch : "", kv_int(status, "freq_mhz", 0));
 }
-
-/* Analog was on last: the UI starts as analog instead of looking for O4 until the service runs. Rounds
- * left, in case it never does. */
-static int g_coming;
 
 static void stock_ui_step(void)
 {
@@ -504,17 +589,38 @@ static int was_analog(econf_t *c)
     return c->mode && c->locked && c->freq;
 }
 
+/* Not over an armed O4 aircraft (the goggles restarted in flight), nor before the UI can tell. While it waits the
+ * other steps go on: a choice made meanwhile (a command, a service, an aircraft) ends the wait. */
+static void resume_step(void)
+{
+    char line[64];
+    econf_t c;
+    if (!g_resume) return;
+    g_resume--;
+    if (service_runs() || !files_missing(g_cmd) || access(g_leave, F_OK) == 0 || !was_analog(&c)) { g_resume = 0; return; }
+    /* one look at what the UI said: it may tell between two reads, and then armed as well */
+    const int known = stock_ui_flying_known(), flying = known && stock_ui_flying();
+    const char *blind = known ? stock_ui_blind() : NULL;
+    const char *no = blind ? blind
+                   : flying ? "an O4 aircraft is armed"
+                   : !known && !g_resume ? NOT_TOLD : NULL;
+    if (no) { refuse_resume(no); return; }
+    if (!known) return;         /* the next round */
+    g_resume = 0;
+    tune_cmd(line, sizeof line, &c);
+    if (cmd_append(g_cmd, line) == 0) TG_LOG(H, TG_INFO, "analog was on last: %s", line);
+}
+
 /* Commands from before this UI are stale unless a service still works on them;
  * the goggles come up analog again when that is how they were left. */
 static void service_resume(void)
 {
-    char line[64];
     econf_t c;
     if (service_runs()) return;
     unlink(g_cmd);
     if (!was_analog(&c)) return;
-    tune_cmd(line, sizeof line, &c);
-    if (cmd_append(g_cmd, line) == 0) TG_LOG(H, TG_INFO, "analog was on last: %s", line);
+    g_resume = KNOWN_WAIT_ROUNDS;
+    resume_step();
 }
 
 /* For the channel list and the service, which are other processes */
@@ -548,6 +654,8 @@ static void *worker(void *arg)
     service_resume();
     for (;;) {
         flying_step();
+        resume_step();
+        digital_step();
         leave_step();
         entry_step();
         service_step();
@@ -606,6 +714,79 @@ int test_wants_screen(const char *cmds, int ours, const char *conf) { char l[96]
 int test_works(const char *status) { return works(status); }
 int test_clean_exit_ack(const char *status, int changed) { return clean_exit_ack(status, changed); }
 int test_set_mode(const char *path, const char *value) { return conf_set_mode(path, value); }
+/* The resume at the UI's start (first), then a round of the worker, over the files in dir; the rounds left */
+int test_resume(const char *dir, const tg_host *h, int first)
+{
+    const tg_host *was = H;
+    H = h;
+    snprintf(g_cmd, sizeof g_cmd, "%s/analog.cmd", dir);
+    snprintf(g_conf, sizeof g_conf, "%s/analog.conf", dir);
+    snprintf(g_lock, sizeof g_lock, "%s/service.lock", dir);
+    snprintf(g_leave, sizeof g_leave, "%s/analog-leave", dir);
+    if (first) service_resume(); else resume_step();
+    H = was;
+    return g_resume;
+}
+/* One round of the worker's leave step over the files in dir, with h as the host (its log) */
+void test_leave_step(const char *dir, const tg_host *h)
+{
+    const tg_host *was = H;     /* the test links every module into one unit: their H is one */
+    H = h;
+    snprintf(g_cmd, sizeof g_cmd, "%s/analog.cmd", dir);
+    snprintf(g_conf, sizeof g_conf, "%s/analog.conf", dir);
+    snprintf(g_leave, sizeof g_leave, "%s/analog-leave", dir);
+    snprintf(g_enter, sizeof g_enter, "%s/analog-enter", dir);
+    leave_step();
+    H = was;
+}
+/* entry_step() took a newer ANALOG, over the files in dir */
+void test_newer_analog(const char *dir, const tg_host *h)
+{
+    const tg_host *was = H;
+    H = h;
+    snprintf(g_leave, sizeof g_leave, "%s/analog-leave", dir);
+    leave_give_way();
+    H = was;
+}
+/* One round of the conf's way back to digital after a refused resume, over the files in dir; the rounds left */
+int test_digital_step(const char *dir, const tg_host *h)
+{
+    const tg_host *was = H;
+    H = h;
+    snprintf(g_cmd, sizeof g_cmd, "%s/analog.cmd", dir);
+    snprintf(g_conf, sizeof g_conf, "%s/analog.conf", dir);
+    digital_step();
+    H = was;
+    return g_digital;
+}
+/* What service_step() goes on with: waiting, resume_step() still waits; refused, it refused */
+service_act_t test_resume_gate(const tg_host *h, service_act_t act, int waiting, int refused, int known)
+{
+    const tg_host *was = H;
+    H = h;
+    const int r = g_resume, n = g_no_resume;
+    g_resume = waiting; g_no_resume = refused;
+    const service_act_t out = resume_gate(act, known);
+    g_resume = r; g_no_resume = n;
+    H = was;
+    return out;
+}
+int test_resume_refused(void) { return g_no_resume; }
+/* One round of the service's step over the files in dir: what is asked for there, with no service running */
+void test_service_step(const char *dir, const tg_host *h)
+{
+    const tg_host *was = H;
+    H = h;
+    snprintf(g_cmd, sizeof g_cmd, "%s/analog.cmd", dir);
+    snprintf(g_conf, sizeof g_conf, "%s/analog.conf", dir);
+    snprintf(g_lock, sizeof g_lock, "%s/service.lock", dir);
+    snprintf(g_radio, sizeof g_radio, "%s/radio", dir);
+    snprintf(g_status, sizeof g_status, "%s/status", dir);
+    snprintf(g_view, sizeof g_view, "%s/no-service", dir);
+    snprintf(g_out, sizeof g_out, "%s/out", dir);
+    service_step();
+    H = was;
+}
 void test_tune_cmd(char *out, size_t n, const char *conf) { econf_t c; conf_load(&c, conf); tune_cmd(out, n, &c); }
 int test_home(char *out, size_t n, const char *conf, const char *status, int running, int coming, int flying, int failed) { return home_text(out, n, "pid=7\nstart=9\n", conf, status, running, coming, flying, failed); }
 #endif

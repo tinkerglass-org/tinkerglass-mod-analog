@@ -30,18 +30,31 @@ static inline int files_lock(const char *path)
 /* A conf that could not be read may start empty only if there is none: else its other keys would be lost */
 static inline int files_missing(const char *path) { return access(path, F_OK) != 0 && errno == ENOENT; }
 
-static inline int files_replace(const char *path, const char *data, size_t n)
+/* durable: on the flash before it counts, the rename too. For what decides how the goggles come up (the conf's mode):
+ * switched off right after leaving analog, they would otherwise find the old file. */
+static inline int files_write(const char *path, const char *data, size_t n, int durable)
 {
     char tmp[512];
     int k = snprintf(tmp, sizeof tmp, "%s.tmp", path);
     if (k < 0 || (size_t)k >= sizeof tmp) return -1;
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return -1;
-    int ok = write(fd, data, n) == (ssize_t)n;
-    if (close(fd) == 0 && ok && rename(tmp, path) == 0) return 0;
+    int ok = write(fd, data, n) == (ssize_t)n && (!durable || fsync(fd) == 0);
+    if (close(fd) == 0 && ok && rename(tmp, path) == 0) {
+        if (durable) {
+            const char *slash = strrchr(path, '/');
+            char dir[512];
+            snprintf(dir, sizeof dir, "%.*s", slash ? (int)(slash - path) : 1, slash ? path : ".");
+            const int d = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (d >= 0) { fsync(d); close(d); }     /* the new file is in place already: best effort */
+        }
+        return 0;
+    }
     unlink(tmp);
     return -1;
 }
+
+static inline int files_replace(const char *path, const char *data, size_t n) { return files_write(path, data, n, 0); }
 
 static inline int files_mode_locked(const char *path, int analog, int create)
 {
@@ -72,7 +85,7 @@ static inline int files_mode_locked(const char *path, int analog, int create)
         out[used++] = '\n';
     }
     if (!replaced) { memcpy(out + used, mode, 7); used += 7; }
-    return files_replace(path, out, used);
+    return files_write(path, out, used, 1);
 }
 
 /* There while an O4 aircraft is armed (entry.c): nobody takes the radio then */
