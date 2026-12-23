@@ -152,6 +152,19 @@ int main(void) {
     CHECK(g3h_accent_rgb(4, 0, 1) == 0xff5252u && g3h_accent_rgb(1, 1, 1) == 0xff5252u && g3h_accent_rgb(2, 1, 1) == 0xffbe3bu
           && g3h_accent_rgb(3, 1, 1) == 0x34f5a4u && g3h_accent_rgb(3, 1, 0) == 0x38e0ffu);
 
+    /* The same small change is filtered during reception but visible after NO SIG. */
+    {
+        hud_shown_t last = { 0 };
+        hud_in_t rx = { .ants = 15, .four = 1, .power = POWER(1, 10, 100, 1), .video = 1, .sync = 80, .signal_db = -75 };
+        hud_params(&rx, &d, &last, &p);
+        rx.signal_db = -76; rx.sync = 79;
+        hud_params(&rx, &d, &last, &p);
+        CHECK(p.quality == 3 && p.sig_db == -75 && p.bars[G3H_A2] == 2 && p.bars[G3H_R1] == 1);
+        rx.video = 0; rx.sync = 80; hud_params(&rx, &d, &last, &p);
+        rx.video = 1; rx.sync = 79; hud_params(&rx, &d, &last, &p);
+        CHECK(p.quality == 2 && p.sig_db == -76 && p.bars[G3H_A2] == 1 && p.bars[G3H_R1] == 0);
+    }
+
     /* the lines on time: of the last five looks (3000 lines each), from counters that wrap, one after the other */
     {
         hud_lines_t w = { 0 };

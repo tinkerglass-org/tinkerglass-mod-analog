@@ -89,7 +89,8 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     settle(&shown->sync, in->sync, 5);
     out->quality = shown->sync >= 80 ? 3 : shown->sync >= 60 ? 2 : 1;
     if (!(out->cvbs_ok = in->video)) {              /* NO SIG: no level, no bars */
-        shown->low = shown->weak = 0;
+        /* The first picture after signal loss must not inherit the previous bars or colour. */
+        *shown = (hud_shown_t){ 0 };
         return;
     }
     settle(&shown->db, in->signal_db, 1);
