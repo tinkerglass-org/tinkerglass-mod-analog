@@ -61,7 +61,7 @@ typedef struct {
     uint8_t click[2][FIELD_H][FIELD_W / 8];         /* the last field's click marks, by field->lower */
     uint8_t held[2][FIELD_H];           /* times in a row; HOLD_MAX also while there is nothing to hold */
     uint8_t y[2][FIELD_H][FIELD_W], c[2][2][FIELD_H][FIELD_W / 2];      /* by field->lower */
-    uint8_t displayed[2][2][FIELD_H][FIELD_W / 2];   /* c holds pre-coring samples for the next blend */
+    uint8_t attenuation[2][FIELD_H][FIELD_W / 2];   /* shared by both chroma planes */
     uint8_t cored[2][FIELD_H];
 } calm_t;
 void field_calm(calm_t *m, field_t *f, int line0, int line1);     /* lines in order; line0 == 0 begins a field */

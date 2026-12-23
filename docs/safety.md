@@ -11,9 +11,11 @@ Neither goggles model has been tested on hardware with this patch.
   history before the first noise estimate. Counted gaps within a run
   keep the carrier estimate.
 - Each filter coefficient row covers the full eight-byte NEON load.
-- Displayed colour is retained separately from blending history for
-  torn lines when temporal processing stops. The cache and flags add
-  369,216 bytes to the viewer's static state.
+- Held lines recover the displayed colour from the blending history
+  and a shared attenuation byte for each pair of chroma samples.
+  The cache and flags use 184,896 bytes, saving 180 KiB compared
+  with caching both displayed planes. The test checks all 256 byte
+  values on both planes across two successive holds.
 
 Native and emulated ARM tests covered both sample strides, simultaneous antenna
 handover, short interference, source changes, filter output and two

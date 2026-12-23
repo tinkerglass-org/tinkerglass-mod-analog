@@ -330,6 +330,10 @@ static void weak_colour(void) {
     /* Switch off temporal colour processing just as a line tears. */
     memset(&m, 0, sizeof m);
     weak_field_of(0, 24, 11, 3, 4, 0, FIELD_W / 2);
+    for (int x = 0; x < 256; x++) {
+        f.c[0][30][x] = (uint8_t)x;
+        f.c[1][30][x] = (uint8_t)(255 - x);
+    }
     calm_all(&m);
     uint8_t displayed[2][FIELD_W / 2];
     for (int p = 0; p < 2; p++) memcpy(displayed[p], f.c[p][30], FIELD_W / 2);
