@@ -66,8 +66,10 @@ Recordings at 9 to 10 dB (weak1, weak2, kitchen5) change by less than 3 %.
 
 ## In flight
 
-Three short flights (2026-12-23, NTSC, R6), a Goggles 3 and a Goggles N3 receiving at once, one with everything of this
-version (`weak_recovery` on, the antenna weights, the colour and field changes), the other with the version before. Means of the
+The following results were already recorded in upstream commit `7bcaaa7`. The exact flight build was not
+recorded here. These flights do not validate the later recovery changes. See [bench checks](docs/safety.md).
+
+Three short flights (2026-12-23, NTSC, R6), a Goggles 3 and a Goggles N3 receiving at once, one with the original weak-signal changes (`weak_recovery` on, the antenna weights, the colour and field changes), the other with the version before. Means of the
 10 s log windows of the weak stretch, 50 to 90 s a flight. Clear fields: the log's `synced`; noise: its `noise`, the share of phase steps.
 
 | Flight | This version on | Noise, before → now, % | Clear fields, before → now, % |

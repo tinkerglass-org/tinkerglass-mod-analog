@@ -2322,6 +2322,7 @@ static int half_line_field(fm_cvbs_demod_t *d)
     const int done = d->cur_line > 100;
     if (done) d->frames_completed++;
     d->lines_last_field = (int)(len / 2u);
+    if (d->v_locked) d->phase_changed = 1;
     d->cur_line = since;
     d->vs_frac = half ? 0.75f : 0.25f;                  /* as field_sync() finds it, 14 us into the first broad pulse */
     d->v_len = 0.5f * (float)len;

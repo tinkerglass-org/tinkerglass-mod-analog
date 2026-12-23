@@ -26,6 +26,11 @@ Per piece of 2016 samples (0.13 ms), from every 32nd, in integers:
 5. A burst is over 4 times the strongest antenna's last power on one antenna, and not on all. For up to 48 pieces (6 ms; Wi-Fi sends for 5.5 at most) the signal is
    taken to be as it was before, and all else is noise, so that antennas the burst hardly reaches still give a picture.
 
+   After that the weights go on from the ones before, on purpose, and do not start again from the strongest antenna: with an interferer that
+   stays on one antenna (simulated, 10 to 22 dB over a signal all four have) the sum keeps 9 dB, the best there is; started again by
+   power it takes the interferer for the signal (-6 to -21 dB). A signal that appears at once after silence is in the sum after 8 ms at
+   most, with the other antennas up to 20 dB weaker.
+
 The idea of weighing by noise from the 2nd and 4th moments came up through fpvDROID (Auburn), which has it from Play RX; the method
 and the code here are our own.
 

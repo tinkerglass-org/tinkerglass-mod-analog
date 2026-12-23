@@ -137,6 +137,16 @@ int main(int argc, char **argv)
               "history carried across source change %d", i);
     }
     iqp_build_phase_lut(lut);
+    for (int filter = 0; filter <= 1; filter++) {
+        uint8_t silent[FOLLOW_SPAN];
+        memset(&S, 0, sizeof S); follow_reset(&F);
+        for (int j = 0; j < 4; j++) {
+            follow_part(&F, &S, 0, FOLLOW_SPAN, filter, lut, silent);
+            follow_kept(&F, &S, FOLLOW_SPAN);
+            CHECK(!F.go && !follow_noise(&F), "silence span %d", j);
+            CHECK(!memcmp(silent, silent + 1, sizeof silent - 1), "silence phase %d", j);
+        }
+    }
     const long n = all ? 4600000 : 400000;      /* 18 fields */
     uint8_t *a = malloc((size_t)n), *b = malloc((size_t)n), *w = calloc(1, (size_t)n);
 

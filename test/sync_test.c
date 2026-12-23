@@ -463,6 +463,14 @@ static void weak_fields(void) {
 }
 
 int main(void) {
+    /* The weak detector moves a live lock to the opposite half line without a falling edge. */
+    fm_cvbs_demod_t move = { .line_ctr = 1000, .vh_line = 999, .vh_n = 12, .vw_best = 1.0f,
+        .vw_at = 1985, .vw_last = 1461, .vw_hits = 1, .v_locked = 1, .cur_line = 8, .vs_frac = 0.25f };
+    half_line_field(&move);
+    CHECK(move.v_locked && move.phase_changed && move.vs_frac == 0.75f, "phase change missed");
+    move.phase_changed = 0; move.vw_best = 1.0f;
+    half_line_field(&move);
+    CHECK(!move.phase_changed, "unchanged phase discarded votes");
     scenario(1);
     false_field_syncs();
     fields_move();

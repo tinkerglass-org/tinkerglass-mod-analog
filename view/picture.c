@@ -824,7 +824,7 @@ static void spark_line(calm_t *m, field_t *f, int k, int l) {
  * far the mean difference over 17 pixels (Cb and Cr, the larger) is from the noise. (Averaging first is what fpvDROID's
  * colour does, by Auburn; this is another, simpler filter.) */
 #define COLOUR_KEEP 24576       /* 3/4, Q15 */
-enum { COLOUR_MIXED, COLOUR_ALONE, COLOUR_HELD };       /* with the frame before; the new line only; the frame before's */
+enum { COLOUR_MIXED, COLOUR_ALONE };       /* with the frame before; the new line only */
 static uint8_t g_recip[64];     /* by strength / 2: 1020 / strength */
 static void calm_colour(uint8_t *u, uint8_t *v, uint8_t *ou, uint8_t *ov, uint8_t *attenuation, int spread, int core, int mode) {
     enum { N = FIELD_W / 2, E = 16 };
@@ -832,7 +832,6 @@ static void calm_colour(uint8_t *u, uint8_t *v, uint8_t *ou, uint8_t *ov, uint8_
     const int lo = spread * 81 >> 6, hi = core * 269 >> 4, far = 17 * spread, k = 32768 / far;
     int16_t d[2][E + N + E], s[2][E + N + E];
     if (!g_recip[63]) for (int i = 63; i >= 0; i--) g_recip[i] = (uint8_t)(i < 2 ? 255 : 1020 / (2 * i + 1));
-    if (mode == COLOUR_HELD) { memcpy(u, ou, N); memcpy(v, ov, N); }
     if (mode == COLOUR_ALONE) { memcpy(ou, u, N); memcpy(ov, v, N); }
     uint8_t *px[2] = { u, v }, *old[2] = { ou, ov };
     for (int p = 0; p < 2; p++) {
@@ -857,7 +856,7 @@ static void calm_colour(uint8_t *u, uint8_t *v, uint8_t *ou, uint8_t *ov, uint8_
             const int i = x + 8 * j;
             const uint16x8_t m = vreinterpretq_u16_s16(vmaxq_s16(vabsq_s16(vld1q_s16(s[0] + E - 8 + i)), vabsq_s16(vld1q_s16(s[1] + E - 8 + i))));
             uint16x8_t w = vmulq_n_u16(vsubq_u16(lim, vminq_u16(m, lim)), (uint16_t)k);        /* 0 .. 32768 */
-            if (mode == COLOUR_ALONE) w = vdupq_n_u16(0); else if (mode == COLOUR_HELD) w = vdupq_n_u16(32767);
+            if (mode == COLOUR_ALONE) w = vdupq_n_u16(0);
             const int16x8_t q = vreinterpretq_s16_u16(vminq_u16(w, vdupq_n_u16(32767))), by = vqrdmulhq_n_s16(q, COLOUR_KEEP);
             const uint8x8_t un = vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(vqrdmulhq_s16(vld1q_s16(d[0] + E + i), by)), vld1_u8(u + i))));
             const uint8x8_t vn = vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(vqrdmulhq_s16(vld1q_s16(d[1] + E + i), by)), vld1_u8(v + i))));
@@ -880,7 +879,7 @@ static void calm_colour(uint8_t *u, uint8_t *v, uint8_t *ou, uint8_t *ov, uint8_
 #endif
     for (; x < N; x++) {
         const int mu = s[0][E - 8 + x], mv = s[1][E - 8 + x], au = mu < 0 ? -mu : mu, av = mv < 0 ? -mv : mv, m = au > av ? au : av;
-        int w = mode == COLOUR_ALONE ? 0 : mode == COLOUR_HELD ? 32767 : (far - (m < far ? m : far)) * k;
+        int w = mode == COLOUR_ALONE ? 0 : (far - (m < far ? m : far)) * k;
         w = w > 32767 ? 32767 : w;
         const int by = (2 * w * COLOUR_KEEP + 32768) >> 16;
         const int un = u[x] + ((2 * d[0][E + x] * by + 32768) >> 16), vn = v[x] + ((2 * d[1][E + x] * by + 32768) >> 16);
@@ -924,8 +923,7 @@ void field_calm(calm_t *m, field_t *f, int line0, int line1) {
         if ((torn || after) && m->held[k][l] < HOLD_MAX && (m->torn < BURST_LINES * 256 || (lost_ok && f->noise[l] >= LOST_NOISE))) {
             m->held[k][l]++;
             memcpy(f->y[l], m->y[k][l], FIELD_W);
-            if (f->colour[l]) calm_colour(f->c[0][l], f->c[1][l], m->c[k][0][l], m->c[k][1][l], m->attenuation[k][l], f->colour[l], f->core[l], COLOUR_HELD);
-            else if (m->cored[k][l]) {
+            if (m->cored[k][l]) {
                 /* Gains 0 and 1 both round every signed chroma byte to neutral, so one byte
                  * of attenuation recovers both displayed planes without disturbing the blend. */
                 for (int x = 0; x < FIELD_W / 2; x++) {
@@ -935,7 +933,7 @@ void field_calm(calm_t *m, field_t *f, int line0, int line1) {
                 }
             } else for (int p = 0; p < 2; p++) memcpy(f->c[p][l], m->c[k][p][l], FIELD_W / 2);
         } else {
-            m->cored[k][l] = 0;
+            m->cored[k][l] = f->colour[l] != 0;
             if (!torn) m->held[k][l] = 0;
             if (!on) {
                 memcpy(m->y[k][l], f->y[l], FIELD_W);
@@ -952,7 +950,6 @@ void field_calm(calm_t *m, field_t *f, int line0, int line1) {
                 else for (int p = 0; p < 2; p++) calm(f->c[p][l], m->c[k][p][l], FIELD_W / 2, 2 * r - CALM_REACH * 8);
             }
         }
-        if (f->colour[l]) m->cored[k][l] = 1;
         memcpy(m->above, keep, FIELD_W);
         memcpy(m->click[k][l], f->click[l], FIELD_W / 8);
     }

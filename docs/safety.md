@@ -1,29 +1,27 @@
 # Weak signal recovery on Goggles 3 and N3
 
-These changes were tested offline against Analog PR #49 at 7bcaaa7.
-Neither goggles model has been tested on hardware with this patch.
+This follow-up builds on Analog #49 at `66ebca6`. Neither model has
+been tested on hardware with this patch. The flights in FOLLOW.md
+predate these changes.
 
-- The combiner reselects a reference if the weighted sum is silent while
-  another input has power. With residual power, the same excluded antenna
-  must exceed the scaled sum for longer than the existing 48-block burst
-  window. A sustained interferer may also meet this condition.
+- The antenna weights follow #49. A stronger input can be interference,
+  so this patch does not change the reference based on power.
 - A radio run or combined input format change clears carrier and filter
   history before the first noise estimate. Counted gaps within a run
-  keep the carrier estimate.
-- Each filter coefficient row covers the full eight-byte NEON load.
+  keep the carrier estimate. A span with no measured input energy falls
+  back to ordinary phase output and reports no hidden noise.
+- Each filter coefficient row covers a complete eight-byte NEON load.
+- A replacement field phase invalidates old parity votes even if the
+  decoder stayed locked. An unchanged phase keeps its votes.
 - Held lines recover the displayed colour from the blending history
-  and a shared attenuation byte for each pair of chroma samples.
-  The cache and flags use 184,896 bytes, saving 180 KiB compared
-  with caching both displayed planes. The test checks all 256 byte
-  values on both planes across two successive holds.
+  and a shared attenuation byte for each pair of chroma samples. The
+  cache and flags use 184,896 bytes. Synthetic tests compare both
+  planes across two successive holds with filtering on and off.
 
-Native and emulated ARM tests covered both sample strides, simultaneous antenna
-handover, short interference, source changes, filter output and two
-successive held lines. The Android archives passed strict package checks
-for zv902 and zv300. The tests do not establish radio timing, available
-memory or picture stability on hardware.
+## Bench checks
 
-Before flight use, bench-test each model with an independent video source.
-Compare a stable picture, a fade and recovery, a stream restart and a
-colour-filter toggle. Check for dropped samples, delayed recovery and
-colour flashes, and record the firmware and build with the results.
+Use an independent video source with the aircraft off. Compare a stable
+picture, a fade and recovery, a stream restart and a colour-filter toggle.
+Check for dropped samples, delayed recovery, incorrect field alignment
+and colour flashes. Record firmware, build and model. Offline checks
+cannot establish timing, memory headroom or picture stability in flight.

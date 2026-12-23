@@ -309,6 +309,13 @@ static void decide(follow_t *f)
 {
     if (!f->groups) return;
     const int64_t n = 8 * (int64_t)f->groups, all = (int64_t)f->all / n, taken = (int64_t)f->taken * 16 / n;
+    if (!f->all) {
+        /* With no energy the ratio of two clamped logarithms looks like a weak carrier. */
+        f->go = f->weak = f->primed = f->burst = f->dropped = 0;
+        f->lost = 1; f->cn = FOLLOW_NONE;
+        f->taken = 0; f->groups = 0;
+        return;
+    }
     if (f->cn != FOLLOW_NONE && all > 4 * f->s_all) {
         if (f->burst++ < BURST_SPANS) { f->all = f->taken = 0; f->groups = 0; f->go = 0; return; }
         f->cn = FOLLOW_NONE;

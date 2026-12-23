@@ -293,6 +293,7 @@ typedef struct {
     float    vw_best;           /* the likeliest field sync of the last few half lines: how likely, */
     uint32_t vw_at;             /*   and its first half line (2 * line_ctr + half) */
     uint32_t vw_last;           /* the last one found */
+    int      phase_changed;     /* consumed by field_begin, even when the lock stayed up */
     int      vw_hits;           /* found a field apart in a row, and not where the lock has them */
     int      fly_mode;          /* the flywheel setting the state above was built with */
     float    vs_frac;           /* where in its line the last V-sync was detected (0..1 of a line) */
