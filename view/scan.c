@@ -247,12 +247,6 @@ int scan(const char *path, int common, const volatile int *stop) {
     return fclose(f) == 0 && ok && rename(tmp, path) == 0 ? 0 : -1;
 }
 
-static int64_t scan_mono_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 /* Verify analog video on the strongest RF clusters of a completed live sweep
  * so a single VTX seen across neighboring 10 MHz channels is pinned to its true channel. */
 static void live_check_video(analog_spec_t *st, const double lin[SPEC_MAX], int *last_mhz, int *last_gain, const volatile int *stop) {
@@ -331,7 +325,7 @@ int scan_live(const char *status_path, int common, uint64_t req_id, const volati
                     lin[i] = 1.0;
                     if (tried >= 2 && !measured) { deaf = 1; break; }
                     st.cursor = i;
-                    st.ts_ms = scan_mono_ms();
+                    st.ts_ms = spec_now_ms();
                     if (analog_spec_tx_send(&tx, &st) < 0) { peer_gone = 1; break; }
                     continue;
                 }
@@ -344,7 +338,7 @@ int scan_live(const char *status_path, int common, uint64_t req_id, const volati
             lin[i] = nlvl;
             spec_update_slot(&st, i, dbm);
             st.cursor = i;
-            st.ts_ms = scan_mono_ms();
+            st.ts_ms = spec_now_ms();
             if (analog_spec_tx_send(&tx, &st) < 0) { peer_gone = 1; break; }
             if (!announced && status_path && *status_path &&
                 files_replace(status_path, "state=live\nlink=0\n", 18) == 0) {
@@ -358,7 +352,7 @@ int scan_live(const char *status_path, int common, uint64_t req_id, const volati
             if (*stop) break;
             st.sweeps++;
             st.cursor = -1;
-            st.ts_ms = scan_mono_ms();
+            st.ts_ms = spec_now_ms();
             if (analog_spec_tx_send(&tx, &st) < 0) { peer_gone = 1; break; }
         }
     }

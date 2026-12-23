@@ -19,10 +19,23 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "bands.h"
 #include "tg_contract.h"
+
+/* Match the channel picker's tgc_mono_ms(). After suspend CLOCK_MONOTONIC
+ * trails CLOCK_BOOTTIME by enough to expire every new snapshot. */
+static inline int64_t spec_now_ms(void) {
+    struct timespec t;
+#ifdef CLOCK_BOOTTIME
+    clock_gettime(CLOCK_BOOTTIME, &t);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &t);
+#endif
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
 
 #define SPEC_MAGIC                  0x43455053u /* "SPEC" */
 #define SPEC_VERSION                4u
