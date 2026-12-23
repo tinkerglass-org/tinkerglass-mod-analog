@@ -100,7 +100,7 @@ static field_t FB;
 static struct { int lines; uint32_t hsync0; unsigned jumps, steps; } V;
 static int nfields;
 
-static void field_begin(void) { V.lines = 0; V.hsync0 = D.hsync_count; FB.h = D.out_h == 288 ? 288 : 240; }
+static void field_begin(void) { D.phase_changed = 0; V.lines = 0; V.hsync0 = D.hsync_count; FB.h = D.out_h == 288 ? 288 : 240; }
 static void field_grow(int lines) {
     if (lines <= V.lines) return;
     if (lines > FB.h) lines = FB.h;
@@ -204,6 +204,7 @@ static int run(const char *path, int despike, int odd, int lowpass, int follow, 
             k = left < PIECE ? left : PIECE;
             V.jumps += noise_steps(p, (int)k); V.steps += k;
             if (fm_cvbs_process_phase8(&D, p, k) > 0) { field_end(); field_begin(); }
+            else if (D.phase_changed) field_begin();
             else field_grow(D.cur_line - (D.out_h == 288 ? 23 : 20));
         }
         at += n;

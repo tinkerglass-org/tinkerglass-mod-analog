@@ -393,6 +393,20 @@ static void field_begin(void) {
     pthread_mutex_unlock(&P.mu);
 }
 
+/* A short rephase rewinds the decoder without ending a field. Published rows still
+ * belong to the consumer, so retire their slot instead of overwriting them. */
+static void field_restart(void) {
+    if (V.f) {
+        pthread_mutex_lock(&P.mu);
+        P.state[V.slot] = DROP;
+        pthread_cond_broadcast(&P.cv);
+        pthread_mutex_unlock(&P.mu);
+    }
+    V.jumps = V.steps = 0;
+    K.have = 0;
+    field_begin();
+}
+
 static void field_grow(int lines) {
     if (!V.f || lines <= V.lines) return;
     if (lines > V.f->h) lines = V.f->h;
@@ -722,6 +736,7 @@ static void decode(block_t *b) {
         const int ends = fm_cvbs_process_phase8(&D, ph, k) > 0;
         V.sent = b->ideal - (n - k + (unsigned)D.ph_pend_n + D.vb_len - (double)D.line_start) * 1e6 / RADIO_RATE;
         if (ends) { field_end(b->t_us); field_begin(); fields_tell(b, b->pos + (unsigned)b->n - (n - k)); }
+        else if (D.phase_changed) field_restart();
         else field_grow(D.cur_line - (D.out_h == 288 ? 23 : 20));
         K.samples += k;
         camera_rate();
