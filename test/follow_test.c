@@ -124,6 +124,18 @@ int main(int argc, char **argv)
 {
     (void)argv;
     const int all = argc < 2;
+    follow_source_t src = { 1, IQP_FMT_IQ8_MRC4, 1, 1 }, last = { 0 };
+    CHECK(!follow_begin(&F, &S, &last, src, 0), "initial noise");
+    F.go = F.primed = S.have = 1; F.cn = FOLLOW_DB(5);
+    const int noise = follow_noise(&F);
+    CHECK(noise && follow_begin(&F, &S, &last, src, 0) == noise && F.primed && S.have, "continuous");
+    CHECK(follow_begin(&F, &S, &last, src, 8) == noise && !F.primed && !S.have, "counted gap");
+    for (int i = 0; i < 2; i++) {
+        F.go = F.primed = S.have = 1; F.cn = FOLLOW_DB(5); F.theta = 77;
+        if (i) src.format = IQP_FMT_IQ8X4; else src.run++;
+        CHECK(!follow_begin(&F, &S, &last, src, 0) && !S.have && !F.primed && !F.theta && F.cn == FOLLOW_NONE,
+              "history carried across source change %d", i);
+    }
     iqp_build_phase_lut(lut);
     const long n = all ? 4600000 : 400000;      /* 18 fields */
     uint8_t *a = malloc((size_t)n), *b = malloc((size_t)n), *w = calloc(1, (size_t)n);

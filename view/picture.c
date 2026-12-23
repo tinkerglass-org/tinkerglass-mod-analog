@@ -923,8 +923,10 @@ void field_calm(calm_t *m, field_t *f, int line0, int line1) {
             m->held[k][l]++;
             memcpy(f->y[l], m->y[k][l], FIELD_W);
             if (f->colour[l]) calm_colour(f->c[0][l], f->c[1][l], m->c[k][0][l], m->c[k][1][l], f->colour[l], f->core[l], COLOUR_HELD);
-            else for (int p = 0; p < 2; p++) memcpy(f->c[p][l], m->c[k][p][l], FIELD_W / 2);
+            else for (int p = 0; p < 2; p++)
+                memcpy(f->c[p][l], m->cored[k][l] ? m->displayed[k][p][l] : m->c[k][p][l], FIELD_W / 2);
         } else {
+            m->cored[k][l] = 0;
             if (!torn) m->held[k][l] = 0;
             if (!on) {
                 memcpy(m->y[k][l], f->y[l], FIELD_W);
@@ -940,6 +942,10 @@ void field_calm(calm_t *m, field_t *f, int line0, int line1) {
                 if (f->colour[l]) calm_colour(f->c[0][l], f->c[1][l], m->c[k][0][l], m->c[k][1][l], f->colour[l], f->core[l], COLOUR_MIXED);
                 else for (int p = 0; p < 2; p++) calm(f->c[p][l], m->c[k][p][l], FIELD_W / 2, 2 * r - CALM_REACH * 8);
             }
+        }
+        if (f->colour[l]) {
+            m->cored[k][l] = 1;
+            for (int p = 0; p < 2; p++) memcpy(m->displayed[k][p][l], f->c[p][l], FIELD_W / 2);
         }
         memcpy(m->above, keep, FIELD_W);
         memcpy(m->click[k][l], f->click[l], FIELD_W / 8);

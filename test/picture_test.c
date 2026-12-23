@@ -327,6 +327,21 @@ static void weak_colour(void) {
     for (int i = 0; i < 2; i++) { weak_field_of(i & 1, 24, 11, 0, 0, 0, 0); memset(f.noise, LOST_NOISE, sizeof f.noise); calm_all(&m); }
     const double held = colour_mean(20, 300, &sd);
     CHECK(held > 45, "lost lines: %.1f of a colour of 57", held);
+    /* Switch off temporal colour processing just as a line tears. */
+    memset(&m, 0, sizeof m);
+    weak_field_of(0, 24, 11, 3, 4, 0, FIELD_W / 2);
+    calm_all(&m);
+    uint8_t displayed[2][FIELD_W / 2];
+    for (int p = 0; p < 2; p++) memcpy(displayed[p], f.c[p][30], FIELD_W / 2);
+    g_calm = 0;
+    for (int i = 0; i < 2; i++) {
+        weak_field_of(0, 0, 0, 0, 0, 0, 0);
+        f.noise[30] = LOST_NOISE;
+        calm_all(&m);
+        for (int p = 0; p < 2; p++)
+            CHECK(!memcmp(displayed[p], f.c[p][30], FIELD_W / 2), "hold %d plane %d lost displayed colour", i, p);
+    }
+    g_calm = 1;
     memset(f.colour, 0, sizeof f.colour);
     printf("weak colour: %.1f of 12.0 kept, grey %.1f, %.1f left behind, %.1f held\n", kept, grey, left, held);
 }

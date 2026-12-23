@@ -46,6 +46,9 @@ typedef struct {
     int64_t s_all, s_taken, m_all, m_taken;     /* a sample's, the mean of about 2 spans and of 8 */
 } follow_t;
 
+typedef struct { uint32_t run, format; int lowpass, follow; } follow_source_t;
+/* Start a combined block and return the noise estimate valid for this source. */
+int follow_begin(follow_t *f, iqlp_t *s, follow_source_t *last, follow_source_t now, uint32_t lost);
 void follow_reset(follow_t *f);                 /* another stream */
 /* Samples are missing before the next block (iqlp_reset goes with it): what was measured stays */
 void follow_gap(follow_t *f);

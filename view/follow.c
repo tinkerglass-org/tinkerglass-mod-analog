@@ -14,7 +14,7 @@ enum { CELL = FOLLOW_CELL, SPAN = FOLLOW_SPAN, BATCH = 64 /* cells */ };
  * a low-pass of 1.3 MHz at 5 dB, 2 at 9, with the NTSC colour carrier's band (3.6 MHz) lifted by
  * less the weaker the signal. Longer and steeper filters take fewer sparks and more of the OSD: a letter's edge that
  * does not get through turns the phase over. */
-static const int8_t TAPS[5][4] = {
+static const int8_t TAPS[5][8] = {   /* one complete NEON load per row */
     { 48, 28, 4, 8 }, { 52, 28, 2, 8 }, { 56, 29, 0, 7 }, { 60, 30, -3, 7 }, { 62, 31, -5, 7 },
 };
 #define TAPS_FROM 5             /* dB */
@@ -201,7 +201,7 @@ static void back(const int8_t *i, const int8_t *q, int n, const uint16_t *theta,
 static void left_phase(const int8_t *wi, const int8_t *wq, const uint8_t *turn, int n, const int8_t *c, const uint8_t *lut, uint8_t *ph)
 {
 #ifdef NEON
-    const int16x8_t k = vmovl_s8(vld1_s8(c));       /* c[4 .. 7] are the next row's, or nothing's */
+    const int16x8_t k = vmovl_s8(vld1_s8(c));
     int8x16_t ia = vld1q_s8(wi - 16), ib = vld1q_s8(wi), qa = vld1q_s8(wq - 16), qb = vld1q_s8(wq);
 #define LEFT(y0, y1, a, b, c) \
         const int8x16_t c = vld1q_s8(w + 16); \
@@ -231,6 +231,17 @@ static void left_phase(const int8_t *wi, const int8_t *wq, const uint8_t *turn, 
 }
 
 /* ---- */
+
+int follow_begin(follow_t *f, iqlp_t *s, follow_source_t *last, follow_source_t now, uint32_t lost)
+{
+    /* A restarted producer can report zero loss. Its carrier and sample history are unrelated. */
+    const int fresh = last->run != now.run || last->format != now.format || last->follow != now.follow;
+    if (fresh || lost || last->lowpass != now.lowpass) iqlp_reset(s);
+    if (fresh) follow_reset(f);
+    else if (lost) follow_gap(f);
+    *last = now;
+    return now.follow ? follow_noise(f) : 0;
+}
 
 void follow_reset(follow_t *f)
 {

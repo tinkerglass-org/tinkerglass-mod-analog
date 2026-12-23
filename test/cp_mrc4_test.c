@@ -272,6 +272,55 @@ int main(void)
         CHECK(w[0] > 2 * w[2] && w[1] > 2 * w[2] && w[2] > w[3]);
     }
 
+    /* The only live antenna moves to one excluded by the preceding weights. */
+    for (unsigned stride = 2; stride <= 4; stride += 2) {
+        cp_mrc4_reset(&m);
+        for (int a = 0; a < 4; a++) {
+            for (int k = 0; k < N; k++) {
+                uint32_t *x = buf + k * stride;
+                x[0] = x[1] = 0;
+                x[a / 2] = 32u << (16 * (a & 1));
+                if (stride == 4) { x[2] = x[0]; x[3] = x[1]; }
+            }
+            cp_mrc4_weights(&m, buf, N, stride, 0);
+            CHECK(m.W[2 * a] || m.W[2 * a + 1]);
+        }
+        /* A loud but uncorrelated input must not steal a working reference. */
+        for (int k = 0; k < N; k++) {
+            uint32_t *x = buf + k * stride;
+            x[0] = (k / CP_W_STEP) & 1 ? 96 : 160;
+            if (stride == 4) x[2] = x[0];
+        }
+        for (unsigned j = 0; j <= CP_W_BURST; j++) cp_mrc4_weights(&m, buf, N, stride, 0);
+        CHECK(m.W[6] && !m.W[0]);
+        /* The old sum fades without going fully silent. Ignore short bursts on the excluded input. */
+        for (int k = 0; k < N; k++) {
+            uint32_t *x = buf + k * stride;
+            x[1] = 2u << 16;
+            if (stride == 4) x[3] = x[1];
+        }
+        for (unsigned j = 0; j < CP_W_BURST / 2; j++) cp_mrc4_weights(&m, buf, N, stride, 0);
+        for (int k = 0; k < N; k++) {
+            uint32_t *x = buf + k * stride;
+            x[0] <<= 16;   /* the strong input moves to the next antenna */
+            if (stride == 4) x[2] = x[0];
+        }
+        for (unsigned j = 0; j < CP_W_BURST; j++) cp_mrc4_weights(&m, buf, N, stride, 0);
+        CHECK(m.W[6] && !m.W[2]);
+        cp_mrc4_weights(&m, buf, N, stride, 0);
+        CHECK(m.W[2] && !m.W[6]);
+        /* The startup reference may no longer be part of the sum when two inputs return. */
+        m.ref = 0;
+        for (int k = 0; k < N; k++) {
+            uint32_t *x = buf + k * stride;
+            x[0] = (k / CP_W_STEP) & 1 ? 24 : 232;
+            x[1] = 32;
+            if (stride == 4) { x[2] = x[0]; x[3] = x[1]; }
+        }
+        cp_mrc4_weights(&m, buf, N, stride, 0);
+        CHECK(m.ref == 2 && m.W[4] && !m.W[0]);
+    }
+
     /* ---- a burst (a Wi-Fi beacon, far stronger than the signal and not the same on every antenna) spoils neither the blocks
      * after it nor all of its own; one that stays is the signal ---- */
     {

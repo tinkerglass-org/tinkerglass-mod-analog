@@ -48,6 +48,7 @@ typedef struct {
     int32_t cr[4], ci[4];               /* that block's correlation with the combined signal, 15 bits */
     uint32_t snr;                       /* of the combined signal, times 256 */
     uint32_t age, burst;                /* blocks since the start; of the burst so far */
+    uint32_t candidate, streak;         /* an excluded input that outlasts a burst */
     int32_t ref;                        /* the antenna whose phase the output began with */
     int32_t have;
     int8_t  W[8];                       /* cached MRC weights */
@@ -177,7 +178,7 @@ static CP_MINSIZE int cp_mrc4_first(cp_mrc4_t *m, int summed)
     }
     for (int j = 0; j < 8; j++) m->W[j] = 0;
     m->W[2 * best] = 127;
-    m->snr = 256u; m->age = 0u; m->burst = 0u;
+    m->snr = 256u; m->age = 0u; m->burst = 0u; m->streak = 0u;
     const int same = summed && best == m->ref;
     m->ref = best;
     return same;
@@ -282,6 +283,25 @@ static CP_MINSIZE void cp_mrc4_scale(cp_mrc4_t *m, uint32_t dc)
     m->b[1] = (bi * (int32_t)dc) >> 2;
 }
 
+/* A silent sum cannot correlate with a newly live antenna. With a residual sum, require the same
+ * excluded input to dominate beyond the burst window. The sum already includes the weights / 16
+ * (about 8x amplitude for a single full-weight antenna). */
+static CP_MINSIZE int cp_mrc4_reacquire(cp_mrc4_t *m)
+{
+    const cp_sums_t *t = &m->t;
+    unsigned best = 0;
+    for (unsigned a = 1; a < 4; a++) if (t->p[a] > t->p[best]) best = a;
+    if (t->y >= t->p[best]) { m->streak = 0; return 0; }
+    if (t->y) {
+        if (m->W[2 * best] || m->W[2 * best + 1]) { m->streak = 0; return 0; }
+        if (!m->streak || m->candidate != best) { m->candidate = best; m->streak = 0; }
+        if (++m->streak <= CP_W_BURST) return 0;
+    }
+    /* The startup preference for the old reference must not undo the handover. */
+    m->ref = (int32_t)best;
+    return 1;
+}
+
 /* A block's weights and DC bias into m->W and m->b */
 static inline void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32_t n, uint32_t stride, uint32_t dc)
 {
@@ -294,6 +314,10 @@ static inline void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32_t n
     }
     while (times--) {
         cp_mrc4_sums(&m->t, m->W, src, n, stride, dc);
+        if (cp_mrc4_reacquire(m)) {
+            (void)cp_mrc4_first(m, 1);
+            cp_mrc4_sums(&m->t, m->W, src, n, stride, dc);
+        }
         cp_mrc4_judge(m);
         cp_mrc4_scale(m, dc);
     }

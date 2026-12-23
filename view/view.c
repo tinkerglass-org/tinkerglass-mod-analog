@@ -609,24 +609,22 @@ static void headband_heard(uint32_t run, const hb_report_t *r, int signal) {
 /* Four antennas: from the combined I/Q in g_iq to phase bytes, by the settings. Only the cleaner uses them. */
 static iqlp_t g_iq;
 static follow_t g_carrier;
-static int g_iq_lowpass, g_iq_follow;
-static void iq_begin(block_t *b) {
+static follow_source_t g_source;
+static void iq_begin(block_t *b, uint32_t format) {
     const int lowpass = __atomic_load_n(&g_lowpass, __ATOMIC_RELAXED);
     /* its measure of the noise needs a stream with noise from end to end: not the radio's 10 MHz filter */
     const int follow = __atomic_load_n(&g_follow, __ATOMIC_RELAXED) && (g_flags & IQP_F_BW(15)) == IQP_F_BW(5);
-    if (lowpass != g_iq_lowpass || follow != g_iq_follow || b->lost) iqlp_reset(&g_iq);     /* no history across a gap */
-    if (follow != g_iq_follow) follow_reset(&g_carrier); else if (b->lost) follow_gap(&g_carrier);
-    g_iq_lowpass = lowpass; g_iq_follow = follow;
-    b->hidden = follow ? follow_noise(&g_carrier) : 0;
+    const follow_source_t now = { b->run, format, lowpass, follow };
+    b->hidden = follow_begin(&g_carrier, &g_iq, &g_source, now, b->lost);
 }
 static void iq_part(int from, int to, const uint8_t *lut) {
-    if (g_iq_follow) follow_part(&g_carrier, &g_iq, from, to, g_iq_lowpass, lut, g_raw);
-    else if (g_iq_lowpass) iqlp_phase_part(&g_iq, from, to, lut, g_raw);
+    if (g_source.follow) follow_part(&g_carrier, &g_iq, from, to, g_source.lowpass, lut, g_raw);
+    else if (g_source.lowpass) iqlp_phase_part(&g_iq, from, to, lut, g_raw);
     else iqlp_bare_part(&g_iq, from, to, lut, g_raw);
 }
 static void iq_end(int n) {
-    if (g_iq_follow) follow_kept(&g_carrier, &g_iq, n);
-    else if (g_iq_lowpass) iqlp_kept(&g_iq, n);
+    if (g_source.follow) follow_kept(&g_carrier, &g_iq, n);
+    else if (g_source.lowpass) iqlp_kept(&g_iq, n);
 }
 
 /* A frame is a block: waiting for more would only add delay */
@@ -650,8 +648,8 @@ static void clean(const radio_frame_t *r) {
         static mrc4_t m; static uint8_t lut[IQP_LUT_SIZE]; static int built;
         if (!built) { iqp_build_phase_lut(lut); built = 1; }
         m.dc = __atomic_load_n(&g_mrc4_dc, __ATOMIC_RELAXED);
-        iq_begin(b);
-        if ((g_iq_lowpass || g_iq_follow) && b->n <= IQLP_MAX) {
+        iq_begin(b, r->u.h.fmt & IQP_FMT_MASK);
+        if ((g_source.lowpass || g_source.follow) && b->n <= IQLP_MAX) {
             mrc4_iq(&m, (const int8_t *)src, b->n, iqlp_i(&g_iq), iqlp_q(&g_iq));
             iq_part(0, b->n, lut);
             iq_end(b->n);
@@ -665,7 +663,7 @@ static void clean(const radio_frame_t *r) {
     } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ8_MRC4) {
         static uint8_t lut[IQP_LUT_SIZE]; static int built;
         if (!built) { iqp_build_phase_lut(lut); built = 1; }
-        iq_begin(b);
+        iq_begin(b, r->u.h.fmt & IQP_FMT_MASK);
         uint32_t p[4];
         memcpy(p, src, sizeof p);
         if (b->n > IQLP_MAX) b->n = IQLP_MAX;       /* no frame is longer */
