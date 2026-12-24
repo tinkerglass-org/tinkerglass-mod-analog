@@ -48,6 +48,15 @@
 #define ENTER_FRESH_MS 5000
 #define POLL_MS 250
 #define START_AFTER_S 5
+/* Analog that was on last waits this long past START_AFTER_S for the UI to have its aircraft type
+ * (stock_ui_type_known): taken before it asked, the radio leaves the UI without one, and OK opens no menu. */
+#define TYPE_WAIT_S 15
+
+/* 1: take the radio now, after `waited` rounds past START_AFTER_S */
+static int resume_due(int waited, int type_known)
+{
+    return type_known || waited >= TYPE_WAIT_S * 1000 / POLL_MS;
+}
 
 /* Standard 5.8 GHz band letters (channels.c has the full table). */
 static const char *const BANDS[11] = { "A","B","E","F","R","L","D","U","O","H","X" };
@@ -536,7 +545,8 @@ static void *worker(void *arg)
 {
     econf_t c;
     (void)arg;
-    if (was_analog(&c)) g_coming = (START_AFTER_S + 5) * 1000 / POLL_MS;
+    const int resume = was_analog(&c);
+    if (resume) g_coming = (START_AFTER_S + TYPE_WAIT_S + 5) * 1000 / POLL_MS;
     /* The stock service starts the radio itself at this time; taking it away
      * in the middle only costs another start, but there is no hurry either. */
     for (int i = 0; i < START_AFTER_S * 4; i++) {
@@ -545,6 +555,19 @@ static void *worker(void *arg)
         home_step();
         usleep(POLL_MS * 1000);
     }
+    int waited = 0;
+    for (; resume && !resume_due(waited, stock_ui_type_known()); waited++) {
+        stock_ui_step();
+        flying_step();
+        home_step();
+        usleep(POLL_MS * 1000);
+    }
+    if (resume) {               /* the rounds it did not wait no longer hold the UI as analog */
+        g_coming -= TYPE_WAIT_S * 1000 / POLL_MS - waited;
+        if (g_coming < 0) g_coming = 0;
+    }
+    if (resume && !stock_ui_type_known()) TG_LOG(H, TG_WARN, "the UI has no aircraft type after %d s: analog takes the radio all the same", START_AFTER_S + TYPE_WAIT_S);
+    else if (waited) TG_LOG(H, TG_INFO, "waited %d ms for the UI's aircraft type", waited * POLL_MS);
     service_resume();
     for (;;) {
         flying_step();
@@ -607,5 +630,6 @@ int test_works(const char *status) { return works(status); }
 int test_clean_exit_ack(const char *status, int changed) { return clean_exit_ack(status, changed); }
 int test_set_mode(const char *path, const char *value) { return conf_set_mode(path, value); }
 void test_tune_cmd(char *out, size_t n, const char *conf) { econf_t c; conf_load(&c, conf); tune_cmd(out, n, &c); }
+int test_resume_due(int waited, int type_known) { return resume_due(waited, type_known); }
 int test_home(char *out, size_t n, const char *conf, const char *status, int running, int coming, int flying, int failed) { return home_text(out, n, "pid=7\nstart=9\n", conf, status, running, coming, flying, failed); }
 #endif
