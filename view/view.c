@@ -33,6 +33,7 @@
 #include "pair.h"
 #include "mrc4.h"
 #include "iqlp.h"
+#include "follow.h"
 #include "gain.h"
 #include "gfsk.h"
 #include "headband.h"
@@ -398,7 +399,10 @@ static void field_grow(int lines) {
     memcpy(V.f->y[V.lines], D.out_y[V.lines], n * FIELD_W);
     for (int p = 0; p < 2; p++) memcpy(V.f->c[p][V.lines], D.out_c[p][V.lines], n * FIELD_W / 2);
     memcpy(V.f->noise + V.lines, D.line_noise + V.lines, (size_t)(lines - V.lines));
+    for (int l = V.lines; l < lines; l++) if (D.line_lost[l] && V.f->noise[l] < LOST_NOISE) V.f->noise[l] = LOST_NOISE;
     memcpy(V.f->tip + V.lines, D.tip_noise + V.lines, (size_t)(lines - V.lines));
+    memcpy(V.f->colour + V.lines, D.line_colour + V.lines, n);
+    memcpy(V.f->core + V.lines, D.line_core + V.lines, n);
     memcpy(V.f->click[V.lines], D.click[V.lines], n * (FIELD_W / 8));
     V.lines = lines;
     pthread_mutex_lock(&P.mu);
@@ -463,6 +467,7 @@ static float g_antnow[4];               /* the same, smoothed (70 ms), for the H
 #define PIECE 2048u                     /* samples: the scaler gets new lines this often, 2 at a time */
 typedef struct {
     uint64_t t_us; double ideal; uint32_t lost, epoch, pos, run; int n, ant, gain, led;
+    int hidden;                         /* follow_noise of the block before; written before `ready`, as all above */
     unsigned ready;                     /* samples of ph the decoder may take: written under C.mu */
     uint8_t ph[OFFSET_BLOCK];
 } block_t;
@@ -559,6 +564,7 @@ static uint64_t block_wait(block_t *b, unsigned upto) {
  * of two records (both round down; measured on recordings 2026-12-10) */
 static int g_mrc4_dc;
 static int g_lowpass;                   /* settings' channel_filter, atomic: read by the cleaner */
+static int g_follow;                    /* and weak_recovery */
 
 static int g_gain, g_auto = 1;
 static uint32_t g_flags;                /* the stream's, IQP_F_* */
@@ -600,6 +606,31 @@ static void headband_heard(uint32_t run, const hb_report_t *r, int signal) {
     pthread_mutex_unlock(&C.mu);
 }
 
+/* Four antennas: from the combined I/Q in g_iq to phase bytes, by the settings. Only the cleaner uses them. */
+static iqlp_t g_iq;
+static follow_t g_carrier;
+static int g_iq_lowpass, g_iq_follow;
+static uint32_t g_iq_run;
+static void iq_begin(block_t *b) {
+    const int lowpass = __atomic_load_n(&g_lowpass, __ATOMIC_RELAXED);
+    /* its measure of the noise needs a stream with noise from end to end: not the radio's 10 MHz filter */
+    const int follow = __atomic_load_n(&g_follow, __ATOMIC_RELAXED) && (g_flags & IQP_F_BW(15)) == IQP_F_BW(5);
+    const int anew = b->run != g_iq_run;        /* a stream begun again says nothing of samples lost */
+    if (lowpass != g_iq_lowpass || follow != g_iq_follow || anew || b->lost) iqlp_reset(&g_iq);     /* no history across a gap */
+    if (follow != g_iq_follow || anew) follow_reset(&g_carrier); else if (b->lost) follow_gap(&g_carrier);
+    g_iq_lowpass = lowpass; g_iq_follow = follow; g_iq_run = b->run;
+    b->hidden = follow ? follow_noise(&g_carrier) : 0;
+}
+static void iq_part(int from, int to, const uint8_t *lut) {
+    if (g_iq_follow) follow_part(&g_carrier, &g_iq, from, to, g_iq_lowpass, lut, g_raw);
+    else if (g_iq_lowpass) iqlp_phase_part(&g_iq, from, to, lut, g_raw);
+    else iqlp_bare_part(&g_iq, from, to, lut, g_raw);
+}
+static void iq_end(int n) {
+    if (g_iq_follow) follow_kept(&g_carrier, &g_iq, n);
+    else if (g_iq_lowpass) iqlp_kept(&g_iq, n);
+}
+
 /* A frame is a block: waiting for more would only add delay */
 static void clean(const radio_frame_t *r) {
     static uint8_t iq44[256];
@@ -610,6 +641,7 @@ static void clean(const radio_frame_t *r) {
     block_t *b = &C.b[C.wr % BLOCKS];
     b->n = r->u.h.n; b->ant = (int)IQP_FMT_ANT(r->u.h.fmt); b->lost = lost; b->epoch = r->gain_epoch; b->ideal = skew_ideal(&g_skew);
     b->gain = r->gain; b->led = r->led; b->pos = r->pos; b->run = r->run;
+    b->hidden = 0;
     lost = 0;
     block_begin(b, r->t_us);
     int done = 0;                       /* samples already handed on */
@@ -618,14 +650,13 @@ static void clean(const radio_frame_t *r) {
         for (int i = 0; i < b->n; i++) g_raw[i] = iq44[src[i]];
     } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ8X4) {
         static mrc4_t m; static uint8_t lut[IQP_LUT_SIZE]; static int built;
-        static iqlp_t lp; static int lp_on;
         if (!built) { iqp_build_phase_lut(lut); built = 1; }
         m.dc = __atomic_load_n(&g_mrc4_dc, __ATOMIC_RELAXED);
-        const int lp_want = __atomic_load_n(&g_lowpass, __ATOMIC_RELAXED);
-        if (lp_want != lp_on || b->lost) { iqlp_reset(&lp); lp_on = lp_want; }   /* no history across a gap */
-        if (lp_on && b->n <= IQLP_MAX) {
-            mrc4_iq(&m, (const int8_t *)src, b->n, iqlp_i(&lp), iqlp_q(&lp));
-            iqlp_phase(&lp, b->n, lut, g_raw);
+        iq_begin(b);
+        if ((g_iq_lowpass || g_iq_follow) && b->n <= IQLP_MAX) {
+            mrc4_iq(&m, (const int8_t *)src, b->n, iqlp_i(&g_iq), iqlp_q(&g_iq));
+            iq_part(0, b->n, lut);
+            iq_end(b->n);
         } else mrc4_phase(&m, (const int8_t *)src, b->n, lut, g_raw);
         four_heard(m.p, 256);
     } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_PH8X2) {
@@ -635,25 +666,22 @@ static void clean(const radio_frame_t *r) {
         __atomic_fetch_add(&g_pairs[(src[2] & IQP_PH8X2_PAIR) ? 1 : 0], 1u, __ATOMIC_RELAXED);
     } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ8_MRC4) {
         static uint8_t lut[IQP_LUT_SIZE]; static int built;
-        static iqlp_t lp; static int lp_on;
         if (!built) { iqp_build_phase_lut(lut); built = 1; }
-        const int lp_want = __atomic_load_n(&g_lowpass, __ATOMIC_RELAXED);
-        if (lp_want != lp_on || b->lost) { iqlp_reset(&lp); lp_on = lp_want; }
+        iq_begin(b);
         uint32_t p[4];
         memcpy(p, src, sizeof p);
         if (b->n > IQLP_MAX) b->n = IQLP_MAX;       /* no frame is longer */
-        iqlp_load8(&lp, (const int8_t *)src + IQP_IQ8_MRC4_PRELUDE, b->n, (int)(IQP_IQ8_MRC4_UP(p[0]) & 3u));
+        iqlp_load8(&g_iq, (const int8_t *)src + IQP_IQ8_MRC4_PRELUDE, b->n, (int)(IQP_IQ8_MRC4_UP(p[0]) & 3u));
         /* While the offset is being learnt each block is corrected by what it says itself, as ever; without a picture
          * nothing is learnt, and no block waits for it */
         const int learn = g_blk.sure && !offset_known(b->ant);
         for (int to; done < b->n; done = to) {
             to = learn ? b->n : piece_end(done, b->n);
-            if (lp_on) iqlp_phase_part(&lp, done, to, lut, g_raw);
-            else iqlp_bare_part(&lp, done, to, lut, g_raw);
+            iq_part(done, to, lut);
             if (learn) block_measure(b);
             block_part(b, done, to);
         }
-        if (lp_on) iqlp_kept(&lp, b->n);
+        iq_end(b->n);
         float now[4];
         for (int a = 0; a < 4; a++) now[a] = (float)IQP_IQ8_MRC4_POWER(p[a]);
         four_heard(now, b->n > (int)IQP_SMALL_N ? 128 : 520);
@@ -692,6 +720,7 @@ static void decode(block_t *b) {
     for (unsigned n = (unsigned)b->n, k; n; n -= k, ph += k) {
         k = n < PIECE ? n : PIECE;
         t0 += block_wait(b, (unsigned)b->n - n + k);
+        D.hidden_noise = (float)b->hidden * (float)(2 * M_PI / 65536);
         noise(ph, (int)k);
         const int ends = fm_cvbs_process_phase8(&D, ph, k) > 0;
         V.sent = b->ideal - (n - k + (unsigned)D.ph_pend_n + D.vb_len - (double)D.line_start) * 1e6 / RADIO_RATE;
@@ -1075,8 +1104,9 @@ int main(int argc, char **argv) {
     g_height = set.shape == PIC_SHAPE_2X ? PIC_2X_H : PIC_H;
     picture_init(g_width, g_height);
     fm_cvbs_init(&D, RADIO_RATE, 1);
-    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
+    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost);
     D.no_weak = !set.weak_picture;
+    D.late_core = g_calm;
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
     int h, v;
@@ -1162,8 +1192,9 @@ int main(int argc, char **argv) {
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
-                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
+                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost);
                 D.no_weak = !set.weak_picture;
+                D.late_core = g_calm;
             }
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }

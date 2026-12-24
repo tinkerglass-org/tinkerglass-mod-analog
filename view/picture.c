@@ -817,6 +817,79 @@ static void spark_line(calm_t *m, field_t *f, int k, int l) {
     }
 }
 
+/* ---- colour of a weak signal ----
+ * Cored field by field, before it was averaged, faint colour went with the noise: under -85 dBm 1/8 of the colour was left.
+ * So the decoder leaves it in, here it is mixed with the frame before, up to 3/4 of it, and what is then still as faint as
+ * the noise is taken out: little where the mixing was full, as much as the decoder did where something moves. Both by how
+ * far the mean difference over 17 pixels (Cb and Cr, the larger) is from the noise. (Averaging first is what fpvDROID's
+ * colour does, by Auburn; this is another, simpler filter.) */
+#define COLOUR_KEEP 24576       /* 3/4, Q15 */
+enum { COLOUR_MIXED, COLOUR_ALONE, COLOUR_HELD };       /* with the frame before; the new line only; the frame before's */
+static uint8_t g_recip[64];     /* by strength / 2: 1020 / strength */
+static void calm_colour(uint8_t *u, uint8_t *v, uint8_t *ou, uint8_t *ov, int spread, int core, int mode) {
+    enum { N = FIELD_W / 2, E = 16 };
+    /* 1.2 x 0.7 x the noise that mixing 3/4 leaves (0.38), in 1/16 codes; 1.05 x core */
+    const int lo = spread * 81 >> 6, hi = core * 269 >> 4, far = 17 * spread, k = 32768 / far;
+    int16_t d[2][E + N + E], s[2][E + N + E];
+    if (!g_recip[63]) for (int i = 63; i >= 0; i--) g_recip[i] = (uint8_t)(i < 2 ? 255 : 1020 / (2 * i + 1));
+    if (mode == COLOUR_HELD) { memcpy(u, ou, N); memcpy(v, ov, N); }
+    if (mode == COLOUR_ALONE) { memcpy(ou, u, N); memcpy(ov, v, N); }
+    uint8_t *px[2] = { u, v }, *old[2] = { ou, ov };
+    for (int p = 0; p < 2; p++) {
+        int16_t *e = d[p] + E, *t = s[p];
+        for (int x = 0; x < N; x++) e[x] = (int16_t)(old[p][x] - px[p][x]);
+        for (int x = 0; x < E; x++) { d[p][x] = e[0]; e[N + x] = e[N - 1]; }
+        /* sums of 2, 4, 8 and 16 to the right, each from the one before, and the 17th (the compiler makes vectors of it) */
+        for (int x = 0; x < N + 2 * E - 1; x++) t[x] = (int16_t)(d[p][x] + d[p][x + 1]);
+        for (int x = 0; x < N + 2 * E - 3; x++) t[x] = (int16_t)(t[x] + t[x + 2]);
+        for (int x = 0; x < N + 2 * E - 7; x++) t[x] = (int16_t)(t[x] + t[x + 4]);
+        for (int x = E - 8; x < N + E - 8; x++) t[x] = (int16_t)(t[x] + t[x + 8] + d[p][x + 16]);
+    }
+    int x = 0;
+#ifdef __ARM_NEON
+    const uint16x8_t lim = vdupq_n_u16((uint16_t)far);
+    const uint8x16x4_t recip = vld1q_u8_x4(g_recip);
+    const uint8x8_t half = vdup_n_u8(128);
+    for (; x < N; x += 16) {
+        uint8x8_t c_[2], su[2], sv[2];
+        int16x8_t a[2][2];
+        for (int j = 0; j < 2; j++) {
+            const int i = x + 8 * j;
+            const uint16x8_t m = vreinterpretq_u16_s16(vmaxq_s16(vabsq_s16(vld1q_s16(s[0] + E - 8 + i)), vabsq_s16(vld1q_s16(s[1] + E - 8 + i))));
+            uint16x8_t w = vmulq_n_u16(vsubq_u16(lim, vminq_u16(m, lim)), (uint16_t)k);        /* 0 .. 32768 */
+            if (mode == COLOUR_ALONE) w = vdupq_n_u16(0); else if (mode == COLOUR_HELD) w = vdupq_n_u16(32767);
+            const int16x8_t q = vreinterpretq_s16_u16(vminq_u16(w, vdupq_n_u16(32767))), by = vqrdmulhq_n_s16(q, COLOUR_KEEP);
+            const uint8x8_t un = vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(vqrdmulhq_s16(vld1q_s16(d[0] + E + i), by)), vld1_u8(u + i))));
+            const uint8x8_t vn = vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(vqrdmulhq_s16(vld1q_s16(d[1] + E + i), by)), vld1_u8(v + i))));
+            su[j] = un; sv[j] = vn;
+            a[0][j] = vreinterpretq_s16_u16(vsubl_u8(un, half)); a[1][j] = vreinterpretq_s16_u16(vsubl_u8(vn, half));
+            c_[j] = vqmovun_s16(vaddq_s16(vdupq_n_s16((int16_t)hi), vqrdmulhq_n_s16(q, (int16_t)(lo - hi))));
+        }
+        vst1q_u8(ou + x, vcombine_u8(su[0], su[1])); vst1q_u8(ov + x, vcombine_u8(sv[0], sv[1]));
+        const uint8x16_t au = vabdq_u8(vcombine_u8(su[0], su[1]), vdupq_n_u8(128)), av = vabdq_u8(vcombine_u8(sv[0], sv[1]), vdupq_n_u8(128)), n_ = vminq_u8(au, av);
+        const uint8x16_t st = vaddq_u8(vmaxq_u8(au, av), vaddq_u8(vshrq_n_u8(n_, 2), vshrq_n_u8(n_, 3)));
+        const uint8x16_t r = vqtbl4q_u8(recip, vminq_u8(vshrq_n_u8(st, 1), vdupq_n_u8(63)));
+        for (int j = 0; j < 2; j++) {
+            const uint16x8_t off = vshrq_n_u16(vmull_u8(j ? vget_high_u8(r) : vget_low_u8(r), c_[j]), 6);
+            const int16x8_t g = vreinterpretq_s16_u16(vqsubq_u16(vdupq_n_u16(256), off));
+            vst1_u8(u + x + 8 * j, vqmovun_s16(vaddq_s16(vrshrq_n_s16(vmulq_s16(a[0][j], g), 8), vdupq_n_s16(128))));
+            vst1_u8(v + x + 8 * j, vqmovun_s16(vaddq_s16(vrshrq_n_s16(vmulq_s16(a[1][j], g), 8), vdupq_n_s16(128))));
+        }
+    }
+#endif
+    for (; x < N; x++) {
+        const int mu = s[0][E - 8 + x], mv = s[1][E - 8 + x], au = mu < 0 ? -mu : mu, av = mv < 0 ? -mv : mv, m = au > av ? au : av;
+        int w = mode == COLOUR_ALONE ? 0 : mode == COLOUR_HELD ? 32767 : (far - (m < far ? m : far)) * k;
+        w = w > 32767 ? 32767 : w;
+        const int by = (2 * w * COLOUR_KEEP + 32768) >> 16;
+        const int un = u[x] + ((2 * d[0][E + x] * by + 32768) >> 16), vn = v[x] + ((2 * d[1][E + x] * by + 32768) >> 16);
+        ou[x] = (uint8_t)un; ov[x] = (uint8_t)vn;
+        const int a = un - 128, b = vn - 128, p = a < 0 ? -a : a, q = b < 0 ? -b : b, n = p < q ? p : q, st = (p < q ? q : p) + (n >> 2) + (n >> 3);
+        const int c = hi + ((2 * w * (lo - hi) + 32768) >> 16), off = g_recip[st >> 1 > 63 ? 63 : st >> 1] * (c > 255 ? 255 : c) >> 6, g = off > 256 ? 0 : 256 - off;
+        u[x] = (uint8_t)(128 + ((a * g + 128) >> 8)); v[x] = (uint8_t)(128 + ((b * g + 128) >> 8));
+    }
+}
+
 int g_calm = 1;
 int g_hold_lost = 1;
 
@@ -849,12 +922,15 @@ void field_calm(calm_t *m, field_t *f, int line0, int line1) {
         if ((torn || after) && m->held[k][l] < HOLD_MAX && (m->torn < BURST_LINES * 256 || (lost_ok && f->noise[l] >= LOST_NOISE))) {
             m->held[k][l]++;
             memcpy(f->y[l], m->y[k][l], FIELD_W);
-            for (int p = 0; p < 2; p++) memcpy(f->c[p][l], m->c[k][p][l], FIELD_W / 2);
+            if (m->colour[k][l]) calm_colour(f->c[0][l], f->c[1][l], m->c[k][0][l], m->c[k][1][l], m->colour[k][l], m->core[k][l], COLOUR_HELD);
+            else for (int p = 0; p < 2; p++) memcpy(f->c[p][l], m->c[k][p][l], FIELD_W / 2);
         } else {
             if (!torn) m->held[k][l] = 0;
+            m->colour[k][l] = f->colour[l]; m->core[k][l] = f->core[l];
             if (!on) {
                 memcpy(m->y[k][l], f->y[l], FIELD_W);
-                for (int p = 0; p < 2; p++) memcpy(m->c[k][p][l], f->c[p][l], FIELD_W / 2);
+                if (f->colour[l]) calm_colour(f->c[0][l], f->c[1][l], m->c[k][0][l], m->c[k][1][l], f->colour[l], f->core[l], COLOUR_ALONE);
+                else for (int p = 0; p < 2; p++) memcpy(m->c[k][p][l], f->c[p][l], FIELD_W / 2);
             } else {
                 spark_line(m, f, k, l);
                 int r = m->run * CALM_NOISE * 2 / 100;          /* run is x4 codes; reach8 = 8 x reach */
@@ -862,7 +938,8 @@ void field_calm(calm_t *m, field_t *f, int line0, int line1) {
                 calm(f->y[l], m->y[k][l], FIELD_W, r);
                 /* colour: twice as far above the clean reach (colour noise is the worst of a weak picture, and colour
                  * lag the least seen), the same with a clean picture */
-                for (int p = 0; p < 2; p++) calm(f->c[p][l], m->c[k][p][l], FIELD_W / 2, 2 * r - CALM_REACH * 8);
+                if (f->colour[l]) calm_colour(f->c[0][l], f->c[1][l], m->c[k][0][l], m->c[k][1][l], f->colour[l], f->core[l], COLOUR_MIXED);
+                else for (int p = 0; p < 2; p++) calm(f->c[p][l], m->c[k][p][l], FIELD_W / 2, 2 * r - CALM_REACH * 8);
             }
         }
         memcpy(m->above, keep, FIELD_W);

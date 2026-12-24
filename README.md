@@ -72,10 +72,11 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The signal does not say which it is. The picture starts again a second or two after it changes. |
 | `click_filter` | Phase impulses | White and black dots of a weak signal. `Single samples`: a sample of frequency far outside both neighbours is replaced by their mean. `Phase impulses`: a sample of phase thrown off and back goes midway (about 2.5 dB better on recordings, see [FM-CLICKS.md](FM-CLICKS.md)). `Off`. A `1` or `0` saved before these choices counts as the default. Applies at once. |
 | `channel_filter` | on | All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. Applies at once. |
+| `weak_recovery` | off | All four antennas at 20 MHz: on a weak link the receiver follows the carrier and takes the phase in a band a third as wide: far fewer dots and torn lines at the edge of range, a strong signal unchanged. [FOLLOW.md](FOLLOW.md). Applies at once. |
 | `steady_black` | on | Each line takes the black level and the sync height learnt from clean lines instead of its own back porch's: fewer bright and dark stripes on a weak link and no dark band after a Wi-Fi burst. Applies at once. |
 | `weak_picture` | on | On a weak link the decoder narrows its bandwidth as the noise grows (below): much less grain and colour confetti, softer detail and paler colour on small things. A strong picture is decoded exactly as with it off. Applies at once. |
-| `sync_flywheel` | on | Line and field syncs are taken only near where the camera's timing puts them, and missed ones are replaced by that prediction: at the edge of range the picture stays noisy but tears and jumps by rows or fields far less often (none in the bench test at -86 dB). Another timing (a camera or transmitter restarted) is taken after a few pulses agree on it. Off: any sync pulse is taken, as before. Measurements in [SYNC.md](SYNC.md). Applies at once. |
-| `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
+| `sync_flywheel` | on | Line and field syncs are taken only near where the camera's timing puts them, and missed ones are replaced by that prediction: at the edge of range the picture stays noisy but tears and jumps by rows or fields far less often (none in the bench test at -86 dB). Another timing (a camera or transmitter restarted) is taken after a few pulses agree on it. A weak signal's fields are found by the mean of their half lines, so the picture no longer creeps up or down. Off: any sync pulse is taken, as before. Measurements in [SYNC.md](SYNC.md). Applies at once. |
+| `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment, or a Wi-Fi beacon over it; the latter is seen with `steady_black` on) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain; how much follows the noise the decoder measures on the sync pulses, and on a weak link it also mends the dots that clicks leave. Applies at once. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
@@ -171,8 +172,8 @@ antenna to the same mode, with its filter shifted to keep the delay, before it c
 With all four (the default) the radio's dump engine itself writes 8-bit I/Q of all four antennas into the bytes a pair
 of 16-bit ones takes (it does so for a mask of three or four antennas). When `cp_offload` is on (default), `view/load.c`
 also loads a volatile companion image ([hook/cp_hook.c](hook/cp_hook.c)) into free ITCM of the radio's idle 624 MHz CP
-Cortex-M7 core (after verifying the stock FreeRTOS Idle instruction word). CP computes the 4-antenna MRC weights and DC
-bias and combines in a Thumb-2 DSP loop ([hook/cp_mrc4.h](hook/cp_mrc4.h)). It sends the combined I/Q, 8 bits each, and not
+Cortex-M7 core (after verifying the stock FreeRTOS Idle instruction word). CP computes the four weights, each antenna by
+its own signal over its own noise ([WEIGHTS.md](WEIGHTS.md)), and the DC bias, and combines in a Thumb-2 DSP loop ([hook/cp_mrc4.h](hook/cp_mrc4.h)). It sends the combined I/Q, 8 bits each, and not
 its phase: `channel_filter` only helps before the phase is taken, and its 7 taps fit on the goggles but not in the CP's
 budget. A weak signal is a step or two of those 8 bits, so the sum is sent up to 8 times finer, by the last frame's peak
 (`cp_up`): whole steps would cost it 1 to 2 dB (simulated).
@@ -262,12 +263,39 @@ A weak burst can still carry reliable colour: the decoder checks whether its pha
 **A weak picture gets less bandwidth.** FM noise grows with frequency, so at full bandwidth a weak picture is mostly grain
 and colour confetti. The decoder measures the noise on every sync pulse; once a field's median passes about CNR 16 the
 detail lift after the line comb turns into a gentle low-pass, colour is smoothed across and down the lines and faint
-colour (noise on grey) is taken out, more as the noise grows. NTSC colour then switches on and off from the burst averaged
-over lines instead of line by line, which removes grey bands. A strong picture is decoded bit for bit as before. The cost
+colour (noise on grey) is taken out, more as the noise grows. A strong picture is decoded bit for bit as before. The cost
 is softer detail, paler and slightly spread colour on small things, and a few lines of colour shift downwards, all only on
 a weak link. Measured offline on flight footage through a simulated link and on captures at the edge of range: luma error
 -2 to -5 dB, colour noise -5 to -12 dB from CNR 12 down to 2; not yet in flight, not with a PAL camera, not at the
 10 MHz bandwidth. `weak_picture` off keeps the full bandwidth at any noise.
+
+**Weak NTSC colour is averaged first, then cleaned.** Taking faint colour out of every field on its own took most of the
+true colour with it. With `temporal_filter` on it is now left in, mixed with the frame before (up to 3/4 of it where the
+picture stands still, nothing where it moves), and only what is then still as faint as the noise is taken out. A colourful
+scene with noise recorded off the air added, against the known picture (offline, 2026-12-23; dB over the weakest):
+
+| | 0 | 2 | 4 | 6 | 9 | 12 |
+|---|---|---|---|---|---|---|
+| Colour kept, before → after, % | 13 → 27 | 13 → 31 | 17 → 37 | 39 → 49 | 51 → 56 | 65 → 61 |
+| Colour error, codes rms | 6.6 → 6.0 | 6.6 → 5.7 | 6.4 → 5.4 | 5.8 → 5.2 | 5.1 → 4.7 | 4.8 → 4.4 |
+| Pixels with a wrong colour, % | 0.3 → 1.6 | 0.1 → 1.1 | 0.1 → 1.0 | 3.4 → 3.0 | 2.5 → 2.1 | 4.9 → 1.3 |
+
+The error is no larger either with the picture moving 12 and 40 pixels a frame, or in a second, nearly grey scene. The price:
+a little false colour at the weakest signal, brightness 0.1 codes less exact, and about 0.65 ms a field on the G3 (1 % of
+its processor), all only on a weak link; a strong picture is the same to the pixel. PAL is as before. Flown
+three times (2026-12-23, [FOLLOW.md](FOLLOW.md)); colour was not measured there.
+
+**A weak NTSC picture keeps its hue.** The hue comes from a short burst at the start of each line. On a weak link a
+burst is off by tens of degrees, and with the mean of two of them the picture had bands of green and purple. Now a small
+Kalman filter, one step a line, follows the burst's phase over many lines, together with the slow drift between the
+camera's crystal and the goggles' and the sway that reflections cause, and trusts each burst by its line's noise. It
+predicts over missing lines and finds another camera, usually within two fields. The same filter decides whether there
+is colour at all and how strong, which replaces switching it line by line: no false colour on snow or from a camera
+without colour. PAL keeps its own reference, and a strong picture is decoded bit for bit as before. Offline only, 2026-12-22: on captures
+at the edge of range the hue's reference is 5 to 10 degrees off (rms) instead of 21 to 33; on simulated flights 8-line
+rows with a wrong hue fell from 12.3 to 6.6 % at CNR 2 and from 1.1 to 0.5 % at CNR 6. On those captures the picture
+itself changes little, as the scene is nearly grey and noise rules what is left of its colour. Flown three times since
+(2026-12-23, [FOLLOW.md](FOLLOW.md)); the hue was not measured there. Part of `weak_picture`.
 
 ## Files
 
@@ -400,6 +428,7 @@ The order does not mean roles; everyone here made the mod better.
 - [TamairNV](https://github.com/TamairNV) (Tamer Vassib): the first port to the Goggles N3, which the one here began from
 - [wrexik](https://github.com/wrexik) (Kryštof Šebek): N3 gain and scan slot work, tests for both goggles
 - [FelipeCris](https://github.com/FelipeCris): proposed automatic colour control, PAL line averaging and the strided input in OpenDJI PR 6; written anew here
+- Auburn: following NTSC's colour burst over lines with a Kalman filter, finding a weak signal's fields by their half lines, and averaging weak colour before faint colour is taken out: ideas from fpvDROID by Auburn, written anew here
 
 Thank you also to everyone who tested the mod, reported problems and shared ideas.
 
