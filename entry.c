@@ -48,6 +48,7 @@
 #define ENTER_FRESH_MS 5000
 #define POLL_MS 250
 #define START_AFTER_S 5
+#define FOCUS_WAIT_S 30     /* a UI that never gets a focus still comes up analog */
 
 /* Standard 5.8 GHz band letters (channels.c has the full table). */
 static const char *const BANDS[11] = { "A","B","E","F","R","L","D","U","O","H","X" };
@@ -538,8 +539,11 @@ static void *worker(void *arg)
     (void)arg;
     if (was_analog(&c)) g_coming = (START_AFTER_S + 5) * 1000 / POLL_MS;
     /* The stock service starts the radio itself at this time; taking it away
-     * in the middle only costs another start, but there is no hurry either. */
-    for (int i = 0; i < START_AFTER_S * 4; i++) {
+     * in the middle only costs another start, but there is no hurry either.
+     * The UI gets its focus only after that: with the radio gone before, no
+     * view ever has it and no menu opens. */
+    for (int i = 0; i < START_AFTER_S * 1000 / POLL_MS
+                    || (!stock_ui_focused() && i < FOCUS_WAIT_S * 1000 / POLL_MS); i++) {
         stock_ui_step();    /* the service outlives a restart of the UI */
         flying_step();
         home_step();

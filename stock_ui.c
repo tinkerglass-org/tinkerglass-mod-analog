@@ -262,10 +262,14 @@ static void set_type(void *arg)
 }
 
 static void watch_aircraft(void *root);
+static int g_focused;
+int stock_ui_focused(void) { return __atomic_load_n(&g_focused, __ATOMIC_RELAXED); }
 EXPORT int CoreRoot__DoesNeedUpdate(void *root)     /* every round of the UI's loop; core.display does the same */
 {
     REAL(int, CoreRoot__DoesNeedUpdate, void *);
     __atomic_store_n(&g_root, root, __ATOMIC_RELAXED);
+    /* CoreGroup's Focus, as core.display reads it */
+    if (root && *(void **)((char *)root + 0x98)) __atomic_store_n(&g_focused, 1, __ATOMIC_RELAXED);
     watch_aircraft(root);
     return real ? real(root) : 0;
 }
