@@ -57,6 +57,18 @@ int main(void) {
     CHECK(s.channel_filter == 1 && s.steady_black == 1 && s.flywheel == 1 && s.hold_lost == 1 && s.weak_picture == 1);
     CHECK(s.hud_side == 3 && s.hud_vpos == 2 && s.hud_size == 1);
     CHECK(s.cp_offload == TG_CAPS_CP);
+    CHECK(!s.colour.preserve_hue && !s.colour.reduce_rainbows && !s.colour.saturation && !s.colour.contrast);
+    CHECK(!s.colour.shadows && !s.colour.highlights && !s.colour.shift);
+    s = from("preserve_hue=1\nreduce_rainbows=1\nsaturation=110\ncontrast=85\nshadows=8\nhighlights=-4\ncolour_shift=-2\n");
+    CHECK(s.colour.preserve_hue && s.colour.reduce_rainbows && s.colour.saturation == 10 && s.colour.contrast == -15);
+    CHECK(s.colour.shadows == 8 && s.colour.highlights == -4 && s.colour.shift == -2);
+    s = from("saturation=oops\ncontrast=130\ncolour_shift=-5\nshadows=12x\nhighlights=17\n");
+    CHECK(!s.colour.saturation && !s.colour.contrast && !s.colour.shift && !s.colour.shadows && !s.colour.highlights);
+    CHECK(!s.colour.black && !s.colour.midtones);
+    s = from("black_level=14\nmidtones=-15\n");
+    CHECK(s.colour.black == 14 && s.colour.midtones == -15);
+    s = from("black_level=40\nmidtones=-25\n");
+    CHECK(!s.colour.black && !s.colour.midtones);
     s = from("cp_offload=0\n");
     CHECK(s.cp_offload == 0);
     s = from("record_fields=1\nbandwidth=20 MHz\nclick_filter=Off\ntemporal_filter=0\n");

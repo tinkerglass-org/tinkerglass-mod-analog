@@ -37,3 +37,26 @@ test("the weak-signal colour stage is the same with NEON", { skip: haveA64 ? fal
   const r = spawnSync("qemu-aarch64", [bin, "kernel"], { encoding: "utf8", timeout: 120000 });
   assert.equal(r.status, 0, `the C test failed under qemu:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });
+
+for (const scalar of [false, true]) {
+  test(`live colour controls, alignment and filter history (${scalar ? "scalar" : "native"})`, () => {
+    const exe = join(BIN, scalar ? "colour_scalar" : "colour_native");
+    execFileSync("cc", ["-O3", "-Wall", "-Wextra", "-std=gnu11", ...(scalar ? ["-DCVBS_NO_NEON"] : []),
+      "-o", exe, join(DIR, "colour_controls_test.c"), "-lm"], { stdio: "inherit" });
+    execFileSync(exe, { stdio: "inherit" });
+  });
+}
+
+test("N3 colour controls keep the highlight knee's headroom", () => {
+  const exe = join(BIN, "colour_controls_n3");
+  execFileSync("cc", ["-O3", "-Wall", "-Wextra", "-std=gnu11", "-DTG_ANALOG_CONTRACT_H", "-DTG_TUNE_LAYOUT=2",
+    "-o", exe, join(DIR, "colour_controls_test.c"), "-lm"], { stdio: "inherit" });
+  execFileSync(exe, { stdio: "inherit" });
+});
+
+test("N3 decoder keeps highlight headroom on NTSC and PAL", () => {
+  const exe = join(BIN, "colour_n3");
+  execFileSync("cc", ["-O3", "-std=gnu11", "-DTG_ANALOG_CONTRACT_H", "-DTG_TUNE_LAYOUT=2",
+    "-o", exe, join(DIR, "colour_test.c"), "-lm"], { stdio: "inherit" });
+  execFileSync(exe, { stdio: "inherit" });
+});

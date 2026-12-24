@@ -2,7 +2,15 @@
 #include "settings.h"
 #include "../gen/tg_analog_contract.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+/* Reject partial or out-of-range values from hand-edited files. */
+static int number(const char *v, int lo, int hi, int fallback) {
+    char *end;
+    long n = strtol(v, &end, 10);
+    return end != v && !*end && n >= lo && n <= hi ? (int)n : fallback;
+}
 
 static int on(const char *v, int dflt) {
     return v[0] == '1' ? 1 : v[0] == '0' ? 0 : dflt;
@@ -25,6 +33,7 @@ static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
 static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
 
 void settings_read(const char *path, analog_settings_t *s) {
+    s->colour = (cvbs_colour_t){0};
     s->wide = TG_TUNE_WIDE_DEFAULT;
     s->combine = TG_ANTS_DEFAULT;
     s->shape = PIC_SHAPE_43;
@@ -56,6 +65,15 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "channel_filter")) s->channel_filter = on(v, 1);
         if (!strcmp(line, "steady_black")) s->steady_black = on(v, 1);
         if (!strcmp(line, "weak_picture")) s->weak_picture = on(v, 1);
+        if (!strcmp(line, "preserve_hue")) s->colour.preserve_hue = !strcmp(v, "1");
+        if (!strcmp(line, "reduce_rainbows")) s->colour.reduce_rainbows = !strcmp(v, "1");
+        if (!strcmp(line, "saturation")) s->colour.saturation = number(v, 0, 150, 100) - 100;
+        if (!strcmp(line, "contrast")) s->colour.contrast = number(v, 80, 120, 100) - 100;
+        if (!strcmp(line, "shadows")) s->colour.shadows = number(v, -16, 16, 0);
+        if (!strcmp(line, "highlights")) s->colour.highlights = number(v, -16, 16, 0);
+        if (!strcmp(line, "black_level")) s->colour.black = number(v, 0, 32, 0);
+        if (!strcmp(line, "midtones")) s->colour.midtones = number(v, -20, 20, 0);
+        if (!strcmp(line, "colour_shift")) s->colour.shift = number(v, -4, 4, 0);
         if (!strcmp(line, "sync_flywheel")) s->flywheel = on(v, 1);
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);
