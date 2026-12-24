@@ -25,8 +25,8 @@ static int second_field(int temporal) {
     static calm_t m;
     static field_t f;
     analog_settings_t s = from(temporal ? "temporal_filter=1\n" : "temporal_filter=0\n");
-    int despike = 1, steady = 0, lowpass = 0, fly = 1;
-    settings_apply(&s, &despike, &steady, &g_calm, &lowpass, &fly, &g_hold_lost);
+    int despike = 1, steady = 0, lowpass = 0, fly = 1, sharpen = 0;
+    settings_apply(&s, &despike, &steady, &g_calm, &lowpass, &fly, &g_hold_lost, &sharpen);
     memset(&m, 0, sizeof m);
     memset(&f, 0, sizeof f);
     f.h = 240;
@@ -42,9 +42,9 @@ static int second_field(int temporal) {
 static int click(int on) {
     static fm_cvbs_demod_t d;
     analog_settings_t s = from(on ? "click_filter=Single samples\n" : "click_filter=Off\n");
-    int calm = 1, lowpass = 0, hold = 1;
+    int calm = 1, lowpass = 0, hold = 1, sharpen = 0;
     memset(&d, 0, sizeof d);
-    settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold);
+    settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &sharpen);
     int16_t x[9] = { 0, 100, 0, -100, 20000, -100, 0, 100, 0 };
     despike_q13(&d, x, 8, NULL);
     return x[4];
@@ -98,12 +98,12 @@ int main(void) {
     s = from("click_filter=Single samples\n");
     CHECK(s.click_filter == CVBS_CLICK_SPIKES);
     {
-        int despike = 0, steady = 0, calm = 1, lowpass = 0, fly = 0, hold = 0;
+        int despike = 0, steady = 0, calm = 1, lowpass = 0, fly = 0, hold = 0, sharpen = 0;
         s = from("click_filter=Phase impulses\nchannel_filter=1\nsteady_black=1\n");
-        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold);
+        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &sharpen);
         CHECK(despike == CVBS_CLICK_IMPULSES && steady == 1 && lowpass == 1 && fly == 1 && hold == 1);
         s = from("sync_flywheel=0\nhold_lost_lines=0\n");
-        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold);
+        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &sharpen);
         CHECK(fly == 0 && hold == 0);
     }
 

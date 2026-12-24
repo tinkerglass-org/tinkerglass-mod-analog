@@ -268,6 +268,14 @@
       "default": true,
       "live": true,
       "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. Off: the Goggles 3's antennas in the headband are not used. The picture starts again within a second."
+    },
+    "sharpen": {
+      "type": "enum",
+      "label": "Sharpness",
+      "default": "Off",
+      "options": ["Off", "Low", "Medium", "High"],
+      "live": true,
+      "help": "Edge peaking on the picture's luma: sharper fine detail on a strong link. Low peaks across the scan line; Medium and High also sharpen vertically (crisper horizon and window-blind lines). Too high adds halos and makes grain stand out. The OSD text keeps its own crispness. Applies at once."
     }
   },
   "menu": [

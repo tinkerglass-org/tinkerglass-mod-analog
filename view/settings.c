@@ -23,6 +23,7 @@ static int choice(const char *v, const char *const *labels, int dflt) {
 static const char *const HUD_SIDE[] = { "Off", "Left", "Right", "Center", NULL };
 static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
 static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
+static const char *const SHARPEN[] = { "Off", "Low", "Medium", "High", NULL };
 
 void settings_read(const char *path, analog_settings_t *s) {
     s->wide = TG_TUNE_WIDE_DEFAULT;
@@ -36,6 +37,7 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->flywheel = 1;
     s->hold_lost = 1;
     s->cp_offload = TG_CAPS_CP;
+    s->sharpen = 0;                     /* Off by default: no change to the picture until turned on */
     s->hud_side = 3;                    /* Center */
     s->hud_vpos = 2;                    /* Top */
     s->hud_size = 1;                    /* Medium */
@@ -60,6 +62,7 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);
         if (!strcmp(line, "cp_offload")) s->cp_offload = TG_CAPS_CP ? on(v, 1) : 0;
+        if (!strcmp(line, "sharpen")) s->sharpen = choice(v, SHARPEN, 0);
         if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 3);
         if (!strcmp(line, "hud_vpos")) s->hud_vpos = choice(v, HUD_VPOS, 2);
         if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);
@@ -67,11 +70,12 @@ void settings_read(const char *path, analog_settings_t *s) {
     fclose(f);
 }
 
-void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *flywheel, int *hold) {
+void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *flywheel, int *hold, int *sharpen) {
     *despike = s->click_filter;
     *steady = s->steady_black;
     *flywheel = s->flywheel;
     __atomic_store_n(hold, s->hold_lost, __ATOMIC_RELAXED);
     __atomic_store_n(lowpass, s->channel_filter, __ATOMIC_RELAXED);
     __atomic_store_n(calm, s->temporal, __ATOMIC_RELAXED);
+    __atomic_store_n(sharpen, s->sharpen, __ATOMIC_RELAXED);
 }

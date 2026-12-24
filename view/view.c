@@ -1075,7 +1075,7 @@ int main(int argc, char **argv) {
     g_height = set.shape == PIC_SHAPE_2X ? PIC_2X_H : PIC_H;
     picture_init(g_width, g_height);
     fm_cvbs_init(&D, RADIO_RATE, 1);
-    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
+    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost, &g_sharpen);
     D.no_weak = !set.weak_picture;
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
@@ -1162,7 +1162,7 @@ int main(int argc, char **argv) {
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
-                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
+                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost, &g_sharpen);
                 D.no_weak = !set.weak_picture;
             }
             later_call(LATER_READ, settings_fetch);

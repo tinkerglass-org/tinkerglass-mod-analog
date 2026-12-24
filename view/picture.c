@@ -20,6 +20,21 @@ static taps_t cubic(double t) {
     return k;
 }
 
+/* A sharper cubic (convolution parameter a = -1 rather than Catmull-Rom's -0.5): deeper negative outer
+ * lobes, so the interpolation itself peaks edges. Used for the VERTICAL luma upscale to crisp horizontal
+ * detail (e.g. blind slats) that a horizontal peak cannot touch. Same storage: outer taps are magnitudes,
+ * subtracted with saturation. */
+static taps_t cubic_sharp(double t) {
+    const double d0 = 1 + t, d3 = 2 - t;                 /* outer sample distances, in [1,2] */
+    double w[4] = { d0 * d0 * d0 - 5 * d0 * d0 + 8 * d0 - 4, t * t * t - 2 * t * t + 1,
+                    (1 - t) * (1 - t) * (1 - t) - 2 * (1 - t) * (1 - t) + 1, d3 * d3 * d3 - 5 * d3 * d3 + 8 * d3 - 4 };
+    taps_t k;
+    for (int i = 0; i < 4; i++) { long q = lround(w[i] * 128); k.w[i] = (uint8_t)(q < 0 ? 0 : q > 255 ? 255 : q); }
+    int sum = k.w[1] + k.w[2] - k.w[0] - k.w[3];
+    k.w[t < 0.5 ? 1 : 2] = (uint8_t)(k.w[t < 0.5 ? 1 : 2] + 128 - sum);
+    return k;
+}
+
 static inline __attribute__((unused)) uint8_t tap4(int a, int b, int c, int d, const uint8_t *w) {
     int v = (b * w[1] + c * w[2] - a * w[0] - d * w[3] + 64) >> 7;
     return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
@@ -336,10 +351,10 @@ void picture_across(scaler_t *s, const field_t *f, int line0, int line1) {
 static double row_pos(int h, int lower, int row, int rows) { return ((row + 0.5) * 2 * h / rows - 0.5 - (lower ? 1 : 0)) / 2; }
 #define TEXT_MOVE(lower) ((lower) ? -0.25 : 0.25)       /* text_row */
 
-static row_tap_t row_tap(int h, int lower, int row, int rows, double move) {
+static row_tap_t row_tap(int h, int lower, int row, int rows, double move, taps_t (*kf)(double)) {
     const double pos = row_pos(h, lower, row, rows) + move;
     const int l0 = (int)floor(pos);
-    const taps_t t = cubic(pos - l0);
+    const taps_t t = kf(pos - l0);
     row_tap_t r = { (int16_t)l0, { t.w[0], t.w[1], t.w[2], t.w[3] } };
     return r;
 }
@@ -348,10 +363,11 @@ static row_tap_t row_tap(int h, int lower, int row, int rows, double move) {
 static void build_taps(scaler_t *s, int h, int out_h) {
     for (int lower = 0; lower < 2; lower++) {
         for (int row = 0; row < out_h; row++) {
-            s->luma[lower][row] = row_tap(h, lower, row, out_h, 0);
-            s->text_taps[lower][row] = row_tap(h, lower, row, out_h, TEXT_MOVE(lower));
+            s->luma[lower][row] = row_tap(h, lower, row, out_h, 0, cubic);
+            s->luma_sharp[lower][row] = row_tap(h, lower, row, out_h, 0, cubic_sharp);
+            s->text_taps[lower][row] = row_tap(h, lower, row, out_h, TEXT_MOVE(lower), cubic);
         }
-        for (int row = 0; row < out_h / 2; row++) s->chroma[lower][row] = row_tap(h, lower, row, out_h / 2, 0);
+        for (int row = 0; row < out_h / 2; row++) s->chroma[lower][row] = row_tap(h, lower, row, out_h / 2, 0, cubic);
         for (int from = 0; from < out_h; from += 2)     /* two rows share one of the colours; the second needs the later line */
             for (int osd = 0; osd < 2; osd++) {
                 const double y = row_pos(h, lower, from + 1, out_h), c = row_pos(h, lower, from / 2, out_h / 2);
@@ -492,9 +508,9 @@ PER_WIDTH void text_blocks(const scaler_t *s, const field_t *f, int line, text_b
         if (near[b + 1] | near[b + 2] | near[b + 3] | (width == PIC_WIDE ? near[b] | near[b + 4] : 0)) t->x[t->n++] = (uint16_t)(b * OSD_BLOCK);
 }
 
-static inline void text_row(const scaler_t *s, const field_t *f, int row, const text_blocks_t *t, uint8_t *o) {
+static inline void text_row(const scaler_t *s, const field_t *f, int row, const text_blocks_t *t, uint8_t *o, const row_tap_t (*sel)[PIC_H]) {
     const uint8_t *q[4];
-    const taps_t k = ring_taps(s, f, &s->text_taps[f->lower != 0][row], 0, q, NULL);
+    const taps_t k = ring_taps(s, f, &sel[f->lower != 0][row], 0, q, NULL);
 #ifdef __ARM_NEON
     const vtaps_t v = vtaps(k);
 #endif
@@ -508,9 +524,9 @@ static inline void text_row(const scaler_t *s, const field_t *f, int row, const 
     }
 }
 
-static void text_row_2x(const scaler_t *s, const field_t *f, int row, const text_blocks_t *t, uint8_t *o) {
+static void text_row_2x(const field_t *f, int row, const text_blocks_t *t, uint8_t *o, const row_tap_t (*sel)[PIC_H]) {
     const uint8_t *q[4];
-    const taps_t k = row_taps(f, &s->text_taps[f->lower != 0][row], f->y[0], q, NULL, FIELD_W);
+    const taps_t k = row_taps(f, &sel[f->lower != 0][row], f->y[0], q, NULL, FIELD_W);
 #ifdef __ARM_NEON
     const vtaps_t v = vtaps(k);
 #endif
@@ -526,13 +542,67 @@ static void text_row_2x(const scaler_t *s, const field_t *f, int row, const text
     }
 }
 
+/* Horizontal luma edge peaking (the setting `sharpen`): out = clamp(c + amount*(2c - left - right)/64).
+ * Analog video is band-limited across the line, so a narrow horizontal high-pass is the right, cheap
+ * sharpener (vertical detail is line-count limited, not bandwidth limited). Run on the picture's luma
+ * output rows only, before text_row re-crisps the OSD, so burned-in text keeps its own crispness. */
+static int sharpen_amt_of(int lvl) {
+    static const int amt[4] = { 0, 14, 26, 42 };        /* off, low, medium, high (in 1/64): horizontal peak strength */
+    return lvl <= 0 ? 0 : lvl >= 3 ? amt[3] : amt[lvl];
+}
+static void peak_row(uint8_t *o, int width, int amt) {
+    uint8_t buf[PIC_WIDE + 2];                          /* padded copy: buf[1+x] is o[x], edges duplicated */
+    buf[0] = o[0];
+    memcpy(buf + 1, o, (size_t)width);
+    buf[width + 1] = o[width - 1];
+    int x = 0;
+#ifdef __ARM_NEON
+    for (; x + 8 <= width; x += 8) {
+        const int16x8_t c = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(buf + 1 + x)));
+        const int16x8_t l = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(buf + x)));
+        const int16x8_t r = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(buf + 2 + x)));
+        const int16x8_t hp = vsubq_s16(vsubq_s16(vshlq_n_s16(c, 1), l), r);
+        const int16x8_t d = vrshrq_n_s16(vmulq_n_s16(hp, (int16_t)amt), 6);
+        vst1_u8(o + x, vqmovun_s16(vaddq_s16(c, d)));
+    }
+#endif
+    for (; x < width; x++) {
+        const int c = buf[1 + x], hp = 2 * c - buf[x] - buf[2 + x];
+        const int v = c + ((amt * hp + 32) >> 6);
+        o[x] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+}
+/* Native 2x: down_rows_2x has already written each filtered sample into an output pair (o[2i]==o[2i+1]).
+ * Peak on that source grid (every other output sample) and write both pixels; high-passing the 1280-wide
+ * row directly would difference against the duplicate and add pair-wise ringing on gradients. */
+static void peak_row_2x(uint8_t *o, int src_w, int amt) {
+    uint8_t buf[FIELD_W + 2];                           /* padded copy of the source grid, edges duplicated */
+    buf[0] = o[0];
+    for (int i = 0; i < src_w; i++) buf[1 + i] = o[2 * i];
+    buf[src_w + 1] = o[2 * (src_w - 1)];
+    for (int i = 0; i < src_w; i++) {
+        const int c = buf[1 + i], hp = 2 * c - buf[i] - buf[2 + i];
+        const int v = c + ((amt * hp + 32) >> 6);
+        o[2 * i] = o[2 * i + 1] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+}
+static void peak_rows_2x(uint8_t *const *o, int k, int src_w, int amt) {
+    for (int j = 0; j < k; j++) peak_row_2x(o[j], src_w, amt);
+}
+static void peak_rows(uint8_t *const *o, int k, int width, int amt) {
+    for (int j = 0; j < k; j++) peak_row(o[j], width, amt);
+}
+
 #define ROWS_MAX 3                      /* that share their lines, at a time: 16 taps and 4 lines would not fit in the registers */
 PER_WIDTH void rows_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1, int width) {
     const uint8_t *r[4], *q[4];
     text_blocks_t text = { .line = -FIELD_H };
     const int lower = f->lower != 0;
+    const int lvl = __atomic_load_n(&g_sharpen, __ATOMIC_RELAXED);
+    const int amt = sharpen_amt_of(lvl);
+    const row_tap_t (*vluma)[PIC_H] = lvl >= 2 ? s->luma_sharp : s->luma;   /* vertical luma peaking at Medium/High */
     for (int row = row0, k; row < row1; row += k) {
-        const row_tap_t *rt = &s->luma[lower][row];
+        const row_tap_t *rt = &vluma[lower][row];
         for (k = 1; k < ROWS_MAX && row + k < row1 && rt[k].line == rt[0].line; k++) {}
         int line;
         taps_t t[ROWS_MAX];
@@ -553,10 +623,15 @@ PER_WIDTH void rows_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_
         for (int j = 0; j < k; j++)
             for (int x = 0; x < width; x++) o[j][x] = tap4(r[0][x], r[1][x], r[2][x], r[3][x], t[j].w);
 #endif
-        if (s->osd <= 0) continue;
+        if (amt) peak_rows(o, k, width, amt);           /* luma peaking, before text_row re-lays the OSD */
         if (text.line != line) text_blocks(s, f, line, &text, width);
-        if (text.n)
-            for (int j = 0; j < k; j++) text_row(s, f, row + j, &text, o[j]);
+        if (text.n) {
+            /* Re-lay OSD text so it keeps the plain kernels: text_taps where the field-shift rule holds,
+             * else the regular (un-sharpened) luma taps -- so the OSD never carries the sharpening. With
+             * sharpen off this rewrites the same values the main path wrote, so Off output is unchanged. */
+            const row_tap_t (*sel)[PIC_H] = s->osd > 0 ? s->text_taps : s->luma;
+            for (int j = 0; j < k; j++) text_row(s, f, row + j, &text, o[j], sel);
+        }
     }
     for (int row = row0 / 2, k; row < row1 / 2; row += k) {
         const row_tap_t *rt = &s->chroma[lower][row];
@@ -603,8 +678,11 @@ ONE_WIDTH void down_2x(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, i
     const uint8_t *r[4], *q[4];
     text_blocks_t text = { .line = -FIELD_H };
     const int lower = f->lower != 0;
+    const int lvl = __atomic_load_n(&g_sharpen, __ATOMIC_RELAXED);
+    const int amt = sharpen_amt_of(lvl);
+    const row_tap_t (*vluma)[PIC_H] = lvl >= 2 ? s->luma_sharp : s->luma;   /* vertical luma peaking at Medium/High */
     for (int row = row0, k; row < row1; row += k) {
-        const row_tap_t *rt = &s->luma[lower][row];
+        const row_tap_t *rt = &vluma[lower][row];
         for (k = 1; k < ROWS_MAX_2X && row + k < row1 && rt[k].line == rt[0].line; k++) {}
         int line;
         taps_t t[ROWS_MAX_2X];
@@ -626,10 +704,12 @@ ONE_WIDTH void down_2x(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, i
         for (int j = 0; j < k; j++)
             for (int x = 0; x < FIELD_W; x++) o[j][2 * x] = o[j][2 * x + 1] = tap4(r[0][x], r[1][x], r[2][x], r[3][x], t[j].w);
 #endif
-        if (s->osd <= 0) continue;
+        if (amt) peak_rows_2x(o, k, FIELD_W, amt);       /* peak the source grid before duplication (see peak_row_2x) */
         if (text.line != line) text_blocks(s, f, line, &text, PIC_2X_W);
-        if (text.n)
-            for (int j = 0; j < k; j++) text_row_2x(s, f, row + j, &text, o[j]);
+        if (text.n) {
+            const row_tap_t (*sel)[PIC_H] = s->osd > 0 ? s->text_taps : s->luma;
+            for (int j = 0; j < k; j++) text_row_2x(f, row + j, &text, o[j], sel);
+        }
     }
     for (int row = row0 / 2, k; row < row1 / 2; row += k) {
         const row_tap_t *rt = &s->chroma[lower][row];
@@ -819,6 +899,7 @@ static void spark_line(calm_t *m, field_t *f, int k, int l) {
 
 int g_calm = 1;
 int g_hold_lost = 1;
+int g_sharpen = 0;
 
 void field_calm(calm_t *m, field_t *f, int line0, int line1) {
     const int k = f->lower != 0;
