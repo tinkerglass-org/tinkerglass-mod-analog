@@ -467,6 +467,11 @@ int main(void)
     CHECK(fabs(record_period(20.4, 1020, 1 / 50.0) - 1 / 50.0) < 1e-12, "PAL, every field");
     CHECK(fabs(record_period(60.3, 3597, ntsc) - ntsc) < 1e-12, "a minute of every field");
     CHECK(fabs(record_period(60.3, 3560, ntsc) - ntsc) < 1e-12 && record_period(60.3, 3500, ntsc) == 0, "some lost: still every field; many: left as it is");
+    CHECK(fabs(record_period(144.190, 8572, ntsc) - ntsc) < 1e-12 && fabs(record_period(175.408, 10440, ntsc) - ntsc) < 1e-12 &&
+          fabs(record_period(97.865, 5793, ntsc) - ntsc) < 1e-12, "Goggles N3: 1.2 s of delay at any length (measured)");
+    CHECK(fabs(record_period(150 * ntsc + 1.75, 150, ntsc) - ntsc) < 1e-12, "the shortest, the longest delay: every field");
+    CHECK(fabs(record_period(300 * ntsc, 150, ntsc) - 2 * ntsc) < 1e-12, "the shortest, no delay: every second field");
+    CHECK(record_period(100 * ntsc * 10 - 0.6, 1000, ntsc) == 0, "more frames than fields: no delay does that");
     CHECK(record_period(4.5, 135, ntsc) == 0, "too short to tell");
     CHECK(record_period(100, 2400, ntsc) == 0, "2.5 fields a frame: no whole number");
     CHECK(record_period(100, 1000, ntsc) == 0, "6 fields a frame: not a rate of ours");
