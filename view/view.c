@@ -892,7 +892,7 @@ static void hud_sample(hud_in_t *in) {
     in->headband = w >> 28 & 3u;
     for (int a = 0; a < 4; a++) __atomic_load(&g_antnow[a], &in->power[a], __ATOMIC_RELAXED);
     in->video = w ? __atomic_load_n(&g_video, __ATOMIC_RELAXED) : 0;
-    in->sync = hud_lines(&lines, __atomic_load_n(&g_kept, __ATOMIC_RELAXED));
+    in->sync = hud_lines(&lines, in->video, __atomic_load_n(&g_kept, __ATOMIC_RELAXED));
     in->signal_db = w ? signal_db((int)(w & 0xffffu), (int)(w >> 16 & 255u) - 128) : 0;
     in->four = in->ants == 0x0fu;                   /* IQ8X4 carries all four */
     in->channel = g_name;

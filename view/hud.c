@@ -13,6 +13,7 @@
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "tg_contract.h"
 
@@ -27,9 +28,24 @@ static void settle(int *shown, int now, int by) { if (now > *shown + by || now <
  * of the looks at worst, 256 KB in 97 %. */
 #define HUD_BATTERY_TAIL (256 * 1024)
 
-int hud_battery_read(const char *path, int *soc, int *charging, long *at) {
+/* Unlike %d, never borrow digits from the next log line or accept a numeric prefix. */
+static int battery_field(const char *s) {
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s < '0' || *s > '9') return -1;
+    int v = 0;
+    do {
+        v = v * 10 + (*s++ - '0');
+        if (v > 100) return -1;
+    } while (*s >= '0' && *s <= '9');
+    while (*s == ' ' || *s == '\t') s++;
+    return *s == ',' || *s == '\r' || *s == '\n' ? v : -1;
+}
+
+static int hud_battery_read(const char *path, hud_report_t *report) {
     FILE *f = path && *path ? fopen(path, "re") : NULL;
     if (!f) return 0;
+    struct stat st;
+    if (fstat(fileno(f), &st)) { fclose(f); return 0; }
     static char buf[HUD_BATTERY_TAIL + 1];
     size_t got = 0;
     long from = 0;
@@ -44,19 +60,21 @@ int hud_battery_read(const char *path, int *soc, int *charging, long *at) {
     buf[got] = 0;
     const char *last = NULL;
     for (const char *q = strstr(buf, "real_soc:"); q; q = strstr(q + 1, "real_soc:")) last = q;
-    int v = 0, ch = 0;
-    if (!last || sscanf(last, "real_soc:%d", &v) != 1 || v < 0 || v > 100) return 0;
+    if (!last) return 0;
+    const int pct = battery_field(last + strlen("real_soc:"));
+    if (pct < 0) return 0;
     const char *c = strstr(last, "bat_on_charge:");
-    *soc = v;
-    *at = from + (last - buf);
-    *charging = c && c < last + strcspn(last, "\n") && sscanf(c, "bat_on_charge:%d", &ch) == 1 && ch != 0;
+    const int charging = c && c < last + strcspn(last, "\n") && battery_field(c + strlen("bat_on_charge:")) > 0;
+    *report = (hud_report_t){ st.st_ino, from + (last - buf), pct, charging };
     return 1;
 }
 
 void hud_battery_look(hud_battery_t *b, const char *path) {
-    int pct, charging;
-    long at;
-    if (hud_battery_read(path, &pct, &charging, &at) && at != b->at) *b = (hud_battery_t){ pct, charging, 0, at };
+    /* Keep the last report after expiry. Unrelated log writes must not revive it. */
+    hud_report_t r;
+    if (hud_battery_read(path, &r) && (r.inode != b->last.inode || r.at != b->last.at ||
+        r.pct != b->last.pct || r.charging != b->last.charging))
+        *b = (hud_battery_t){ r.pct, r.charging, 0, r };
     else if (b->missed < HUD_BATTERY_MISSED && ++b->missed == HUD_BATTERY_MISSED) b->pct = -1, b->charging = 0;
 }
 
@@ -89,14 +107,24 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     settle(&shown->sync, in->sync, 5);
     out->quality = shown->sync >= 80 ? 3 : shown->sync >= 60 ? 2 : 1;
     if (!(out->cvbs_ok = in->video)) {              /* NO SIG: no level, no bars */
-        shown->low = shown->weak = 0;
+        /* The first picture after signal loss must not inherit the previous bars or colour. */
+        *shown = (hud_shown_t){ 0 };
         return;
     }
     settle(&shown->db, in->signal_db, 1);
     out->sig_db = shown->db;
+    /* A pair has just one measurement. Keep its smoothing independent of which two rows are lit. */
+    if (in->four) shown->pair = 0;
+    else {
+        memset(shown->ant, 0, sizeof shown->ant);
+        settle(&shown->pair, in->signal_db, 2);
+    }
     for (int a = 0; a < 4; a++) {
         if (!(in->ants >> a & 1u)) continue;
-        /* with two only the stronger one's level is known: both get it */
+        if (!in->four) {
+            out->bars[ROW[a]] = best = level_bars(shown->pair);
+            continue;
+        }
         const float down = max > 0 ? 10 * log10f(in->power[a] > max * 1e-6f ? in->power[a] / max : 1e-6f) : 0;
         settle(&shown->ant[a], in->signal_db + (int)lrintf(down), 2);
         out->bars[ROW[a]] = level_bars(shown->ant[a]);
