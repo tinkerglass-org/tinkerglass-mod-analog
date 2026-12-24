@@ -19,6 +19,7 @@
 #include "../gen/tg_analog_contract.h"
 #include "gfsk.h"
 #include "load.h"
+#include "logstamp.h"
 #include "radio.h"
 #include "scan.h"
 #include "settings.h"
@@ -53,12 +54,15 @@ static int64_t mono_ms(void) {
 }
 
 static void say(const char *f, ...) {
+    char b[512];
     va_list a;
     va_start(a, f);
-    fprintf(stderr, "service: ");
-    vfprintf(stderr, f, a);
-    fputc('\n', stderr);
+    int k = snprintf(b, sizeof b, "service: ");
+    k += vsnprintf(b + k, sizeof b - (size_t)k, f, a);
     va_end(a);
+    if (k >= (int)sizeof b - 1) k = (int)sizeof b - 2;
+    b[k++] = '\n';
+    (void)!write(STDERR_FILENO, b, (size_t)k);       /* one write: a line another process prints cannot land inside it */
 }
 
 static int put(const char *path, const char *text) {
@@ -126,8 +130,9 @@ static int take(want_t *w) {
 }
 
 /* ---- the child ---- */
-/* What we and our children print goes to one file, opened by the UI; DJI's display library adds a line a second. All
- * share the file's offset. */
+/* What we and our children print goes to one file, opened by the UI; DJI's display library adds a line a second. In the
+ * running service it reaches the file through logstamp.c, which keeps the file small itself; here stderr is the file
+ * where the tests give it one. */
 static void log_cap(int fd, off_t max) {
     struct stat s;
     if (fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && s.st_size > max && ftruncate(fd, 0) == 0) lseek(fd, 0, SEEK_SET);
@@ -146,6 +151,7 @@ static pid_t spawn(const char *self, const want_t *w) {
     if (p == 0) {
         prctl(PR_SET_PDEATHSIG, SIGTERM);       /* a killed service takes the picture with it */
         if (getppid() != us) _exit(127);        /* it was killed before that */
+        logstamp_child();
         execv(self, (char *const *)(w->what == W_VIEW ? view : scan));
         _exit(127);
     }
@@ -164,7 +170,11 @@ static const char *g_self;
 static void panel_back(void) {
     if (TG_PANEL_FIXED) {
         const pid_t p = fork();
-        if (p == 0) { execl(g_self, g_self, "panel", (char *)NULL); _exit(127); }
+        if (p == 0) {
+            logstamp_child();
+            execl(g_self, g_self, "panel", (char *)NULL);
+            _exit(127);
+        }
         int st = -1;
         for (int64_t end = mono_ms() + PANEL_MS; p > 0 && waitpid(p, &st, WNOHANG) != p; usleep(10000))
             if (mono_ms() > end) { kill(p, SIGKILL); waitpid(p, &st, 0); break; }
@@ -250,6 +260,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         if (lock >= 0) close(lock);
         return 0;
     }
+    logstamp_start(lock);               /* only the admitted service may reset the logs */
     taken = same_boot();                /* by a service that was killed: its child may still be there */
     if (!taken) unlink(F.radio);
     spent = taken;                      /* how a killed service's child streamed is not known */
@@ -354,6 +365,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     capture_full(0);                    /* again: until here the UI could start another, and the first may have failed */
     if (rc) forget_mode();
     state(rc ? "failed" : "digital");
+    logstamp_stop();
     close(lock);
     return rc;
 }

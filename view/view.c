@@ -38,6 +38,7 @@
 #include "headband.h"
 #include "hud.h"
 #include "later.h"
+#include "logstamp.h"
 #include "pace.h"
 #include "picture.h"
 #include "radio.h"
@@ -1020,6 +1021,7 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
 }
 
 int main(int argc, char **argv) {
+    logstamp_lines();
     int mhz = 0, secs = 0, antennas = RADIO_ALL;
     uint32_t flags = RADIO_FLAGS;
     int fixed_flags = 0;

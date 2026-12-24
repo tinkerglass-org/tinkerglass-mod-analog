@@ -207,4 +207,8 @@
 
 #define TG_PATHS_VIEW_BIN "bin/analog_view"
 
+#define TG_SERVICE_LOG_FILE "service.log"
+#define TG_SERVICE_LOG_DJI_FILE "service-dji.log"
+#define TG_SERVICE_LOG_DJI_BYTES 65536
+
 #endif /* TG_ANALOG_CONTRACT_H */
