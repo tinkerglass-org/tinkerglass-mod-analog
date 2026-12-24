@@ -218,7 +218,7 @@ static int g_learn;
 static int g_width = PIC_W, g_height = PIC_H;      /* the picture's, set before the HUD starts */
 
 static const char *shape_name(int shape) {
-    return shape == PIC_SHAPE_169 ? "16:9" : shape == PIC_SHAPE_2X ? "Native 2x" : "4:3";
+    return shape == PIC_SHAPE_169 ? "16:9" : shape == PIC_SHAPE_2X ? "Native 2x" : shape == PIC_SHAPE_SMALL ? "Small" : "4:3";
 }
 
 static void show_black(void) {
@@ -1071,8 +1071,8 @@ int main(int argc, char **argv) {
     if (fast) g_gain = GAIN_FAST_START;
     if (!file) radio_gain(g_gain);
     if (!file && radio_tune(mhz) < 0) { fprintf(stderr, "radio: cannot tune to %d MHz\n", mhz); goto out; }
-    g_width = set.shape == PIC_SHAPE_169 ? PIC_WIDE : set.shape == PIC_SHAPE_2X ? PIC_2X_W : PIC_W;
-    g_height = set.shape == PIC_SHAPE_2X ? PIC_2X_H : PIC_H;
+    g_width = set.shape == PIC_SHAPE_169 ? PIC_WIDE : set.shape == PIC_SHAPE_2X ? PIC_2X_W : set.shape == PIC_SHAPE_SMALL ? PIC_SMALL_W : PIC_W;
+    g_height = set.shape == PIC_SHAPE_2X ? PIC_2X_H : set.shape == PIC_SHAPE_SMALL ? PIC_SMALL_H : PIC_H;
     picture_init(g_width, g_height);
     fm_cvbs_init(&D, RADIO_RATE, 1);
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);

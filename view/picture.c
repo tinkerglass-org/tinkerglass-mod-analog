@@ -58,6 +58,7 @@ static int g_width = PIC_W, g_height = PIC_H;
 _Static_assert(PIC_WIDE == 3 * FIELD_W && FIELD_W / 2 % 16 == 0, "across3");
 /* Native 2x is two pixels for one: exact horizontal pixel doubling */
 _Static_assert(PIC_2X_W == 2 * FIELD_W && FIELD_W / 2 % 16 == 0, "across2");
+_Static_assert(PIC_SMALL_W / 2 % GROUP == 0 && PIC_SMALL_W <= PIC_W, "the tables hold Small");
 static taps_t g_third[2];               /* a third before the pixel, a third after it */
 
 void picture_init(int width, int height) {
@@ -65,8 +66,9 @@ void picture_init(int width, int height) {
     g_height = height;
     g_third[0] = cubic(2 / 3.0);
     g_third[1] = cubic(1 / 3.0);
-    build_groups(&g_luma, PIC_W, FIELD_W);
-    build_groups(&g_chroma, PIC_W / 2, FIELD_W / 2);
+    const int by_table = width == PIC_SMALL_W ? PIC_SMALL_W : PIC_W;     /* the other widths do without the tables */
+    build_groups(&g_luma, by_table, FIELD_W);
+    build_groups(&g_chroma, by_table / 2, FIELD_W / 2);
 }
 
 static void pad(uint8_t *line, const uint8_t *src, int in) {
@@ -300,8 +302,8 @@ PER_WIDTH void line_across(scaler_t *s, const field_t *f, int l, int width) {
         across3(f->y[l], FIELD_W, s->across[i]);
         for (int p = 0; p < 2; p++) across3(f->c[p][l], FIELD_W / 2, s->across_c[p][i]);
     } else {
-        across(f->y[l], FIELD_W, s->across[i], &g_luma, PIC_W / GROUP);
-        across2(f->c[0][l], f->c[1][l], FIELD_W / 2, s->across_c[0][i], s->across_c[1][i], &g_chroma, PIC_W / 2 / GROUP);
+        across(f->y[l], FIELD_W, s->across[i], &g_luma, width / GROUP);
+        across2(f->c[0][l], f->c[1][l], FIELD_W / 2, s->across_c[0][i], s->across_c[1][i], &g_chroma, width / 2 / GROUP);
     }
     s->ring[i] = (int16_t)l;
 }
@@ -314,10 +316,10 @@ PER_WIDTH void lines_across(scaler_t *s, const field_t *f, int line0, int line1,
             l++;
             continue;
         }
-        across2(f->y[l], f->y[l + 1], FIELD_W, s->across[l % RING], s->across[(l + 1) % RING], &g_luma, PIC_W / GROUP);
+        across2(f->y[l], f->y[l + 1], FIELD_W, s->across[l % RING], s->across[(l + 1) % RING], &g_luma, width / GROUP);
         for (const int e = l + 2; l < e; l++) {
             const int i = l % RING;
-            across2(f->c[0][l], f->c[1][l], FIELD_W / 2, s->across_c[0][i], s->across_c[1][i], &g_chroma, PIC_W / 2 / GROUP);
+            across2(f->c[0][l], f->c[1][l], FIELD_W / 2, s->across_c[0][i], s->across_c[1][i], &g_chroma, width / 2 / GROUP);
             s->ring[i] = (int16_t)l;
             find_text(s, l, width);
         }
@@ -325,11 +327,12 @@ PER_WIDTH void lines_across(scaler_t *s, const field_t *f, int line0, int line1,
 }
 ONE_WIDTH void across_43(scaler_t *s, const field_t *f, int line0, int line1) { lines_across(s, f, line0, line1, PIC_W); }
 ONE_WIDTH void across_169(scaler_t *s, const field_t *f, int line0, int line1) { lines_across(s, f, line0, line1, PIC_WIDE); }
+ONE_WIDTH void across_small(scaler_t *s, const field_t *f, int line0, int line1) { lines_across(s, f, line0, line1, PIC_SMALL_W); }
 ONE_WIDTH void across_2x(scaler_t *s, const field_t *f, int line0, int line1) {
     for (int l = line0; l < line1; l++) find_text_2x(s, f, l);
 }
 void picture_across(scaler_t *s, const field_t *f, int line0, int line1) {
-    (g_width == PIC_WIDE ? across_169 : g_width == PIC_2X_W ? across_2x : across_43)(s, f, line0, line1);
+    (g_width == PIC_WIDE ? across_169 : g_width == PIC_2X_W ? across_2x : g_width == PIC_SMALL_W ? across_small : across_43)(s, f, line0, line1);
 }
 
 /* Where an output row lies among the field's lines: the two fields sit half a field line apart. */
@@ -398,7 +401,9 @@ PER_WIDTH taps_t ring_taps(const scaler_t *s, const field_t *f, const row_tap_t 
 /* The lines rows [row0, row1) need, made again if they are not in the ring any more (a chunk of more than RING - 3 lines
  * across, or rows that wait for many lines). Before the loops over the rows: a call there would cost them registers. */
 #define PIECE_ROWS 32                   /* at most 13 lines (PAL: 8.5 lines, the filter's 3 more, the text's 1) */
+#define PIECE_ROWS_SMALL 24             /* its rows are further apart in the field */
 _Static_assert(PIECE_ROWS * FIELD_H / PIC_H + 5 <= RING, "the ring holds a piece's lines");
+_Static_assert(PIECE_ROWS_SMALL * FIELD_H / PIC_SMALL_H + 5 <= RING, "the ring holds a piece's lines in Small");
 static __attribute__((noinline)) void ring_lines(scaler_t *s, const field_t *f, int row0, int row1, int width) {
     const int lower = f->lower != 0, text = s->osd > 0;
     int lo = s->luma[lower][row0].line, hi = s->luma[lower][row1 - 1].line;
@@ -411,6 +416,7 @@ static __attribute__((noinline)) void ring_lines(scaler_t *s, const field_t *f, 
     for (int l = lo; l <= hi; l++)
         if (s->ring[l % RING] != l) {
             if (width == PIC_WIDE) line_across(s, f, l, PIC_WIDE);
+            else if (width == PIC_SMALL_W) line_across(s, f, l, PIC_SMALL_W);
             else line_across(s, f, l, PIC_W);
         }
 }
@@ -586,8 +592,9 @@ PER_WIDTH void rows_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_
 }
 
 PER_WIDTH void pieces_down(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1, int width) {
+    const int piece = width == PIC_SMALL_W ? PIECE_ROWS_SMALL : PIECE_ROWS;
     for (int a = row0, b; a < row1; a = b) {
-        b = a + PIECE_ROWS < row1 ? a + PIECE_ROWS : row1;
+        b = a + piece < row1 ? a + piece : row1;
         ring_lines(s, f, a, b, width);
         rows_down(s, f, y, uv, stride, a, b, width);
     }
@@ -597,6 +604,9 @@ ONE_WIDTH void down_43(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, i
 }
 ONE_WIDTH void down_169(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
     pieces_down(s, f, y, uv, stride, row0, row1, PIC_WIDE);
+}
+ONE_WIDTH void down_small(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
+    pieces_down(s, f, y, uv, stride, row0, row1, PIC_SMALL_W);
 }
 ONE_WIDTH void down_2x(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
 #define ROWS_MAX_2X 4
@@ -661,7 +671,7 @@ ONE_WIDTH void down_2x(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, i
 #undef ROWS_MAX_2X
 }
 void picture_down(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
-    (g_width == PIC_WIDE ? down_169 : g_width == PIC_2X_W ? down_2x : down_43)(s, f, y, uv, stride, row0, row1);
+    (g_width == PIC_WIDE ? down_169 : g_width == PIC_2X_W ? down_2x : g_width == PIC_SMALL_W ? down_small : down_43)(s, f, y, uv, stride, row0, row1);
 }
 
 /* Full-range RGB to Rec.709 video range. */

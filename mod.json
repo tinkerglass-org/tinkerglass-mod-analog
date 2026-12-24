@@ -158,10 +158,11 @@
       "options": [
         "4:3",
         "16:9",
-        "Native 2x"
+        "Native 2x",
+        "Small"
       ],
       "live": true,
-      "help": "4:3 fills 1440x1080; 16:9 fills the whole width for a wide camera. Native 2x centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The picture starts again a second or two later."
+      "help": "4:3 fills 1440x1080; 16:9 fills the whole width for a wide camera. Native 2x centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. Small centres 1024x768, 4:3 and 29 % smaller each way, the flight controller's OSD with it. The picture starts again a second or two later."
     },
     "hud_side": {
       "type": "enum",

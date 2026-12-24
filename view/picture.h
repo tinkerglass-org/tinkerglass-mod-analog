@@ -12,6 +12,8 @@
 #define PIC_2X_W 1280           /* Native 2x: exact 2x width (640 -> 1280), 4:3 */
 #define PIC_H    1080
 #define PIC_2X_H 960            /* Native 2x: exact 2x NTSC height (480 -> 960), centred */
+#define PIC_SMALL_W 1024        /* Small: 4:3 at 71 % of the full size, centred; whole groups of 16 in the colours too */
+#define PIC_SMALL_H 768
 
 /* One field as the decoder drew it, before scaling. */
 typedef struct {
@@ -32,7 +34,7 @@ typedef struct {
 typedef struct { int alternating, constant; unsigned n; } parity_t;
 int parity_next(parity_t *p, float vsync_line_fraction);
 
-/* The picture's size for this run, e.g. PIC_W x PIC_H, PIC_WIDE x PIC_H, or PIC_2X_W x PIC_2X_H; before anything else here */
+/* The picture's size for this run, e.g. PIC_W x PIC_H, PIC_WIDE x PIC_H, PIC_2X_W x PIC_2X_H or PIC_SMALL_W x PIC_SMALL_H; before anything else here */
 void picture_init(int width, int height);
 /* Lines [line0, line1) of the decoder's picture (f->h is set) */
 void field_lines_from_argb(field_t *f, const uint32_t *argb, int line0, int line1);

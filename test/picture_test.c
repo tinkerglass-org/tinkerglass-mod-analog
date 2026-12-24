@@ -13,7 +13,7 @@ static field_t f;
 static scaler_t s;
 static uint32_t argb[FIELD_H * FIELD_W];
 #define STRIDE 2048
-static int width, height;               /* the picture's: PIC_W x PIC_H, PIC_WIDE x PIC_H, PIC_2X_W x PIC_2X_H */
+static int width, height;               /* the picture's: PIC_W x PIC_H, PIC_WIDE x PIC_H, PIC_2X_W x PIC_2X_H, PIC_SMALL_W x PIC_SMALL_H */
 static uint8_t out[STRIDE * PIC_H * 3 / 2];
 #define Y(row, x)  out[(row) * STRIDE + (x)]
 #define UV(row, x) out[(height + (row)) * STRIDE + (x)]
@@ -282,6 +282,7 @@ int main(void) {
     pictures(PIC_W, PIC_H, 0xfab9dd1du);
     pictures(PIC_WIDE, PIC_H, 0xdc6c90a7u);
     pictures(PIC_2X_W, PIC_2X_H, 0x17661987u);
+    pictures(PIC_SMALL_W, PIC_SMALL_H, 0x5820bc81u);
 
     /* Field order */
     parity_t p = { 0 };

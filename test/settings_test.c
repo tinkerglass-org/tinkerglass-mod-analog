@@ -66,6 +66,8 @@ int main(void) {
     CHECK(s.shape == PIC_SHAPE_169);
     s = from("picture_shape=Native 2x\n");
     CHECK(s.shape == PIC_SHAPE_2X);
+    s = from("picture_shape=Small\n");
+    CHECK(s.shape == PIC_SHAPE_SMALL);
     s = from("picture_shape=4:3\n");
     CHECK(s.shape == PIC_SHAPE_43);
     s = from("picture_shape=2:1\n");
