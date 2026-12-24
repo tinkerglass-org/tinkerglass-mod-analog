@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Receiver lab · Blind comparison</title>
+<style>
+:root{color-scheme:dark;--mint:#a2eac7;--dim:#a2b3be;--line:#314451}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#0c151c;color:#f4f8f7;font:16px/1.5 system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:26px clamp(14px,4vw,40px) 64px}
+header,.controls,.choice,.bar,.names{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;color:var(--mint);font:600 13px monospace;text-transform:uppercase;letter-spacing:1.5px}
+.logo{display:inline-block;vertical-align:middle;height:14px;width:28px;background:repeating-linear-gradient(90deg,var(--mint) 0 4px,transparent 4px 8px);transform:skew(-20deg);margin-right:9px}
+#mode{color:var(--dim);text-transform:none;letter-spacing:0}
+h1{font-size:clamp(25px,4vw,38px);line-height:1.13;letter-spacing:-.03em;margin:28px 0 10px}
+h2{font-size:21px;letter-spacing:-.02em;margin:28px 0 5px}
+p{color:var(--dim);max-width:83ch;margin:6px 0 16px}
+button,select{background:#172932;border:1px solid #3a5360;border-radius:7px;font:600 14px system-ui;color:inherit;padding:10px 15px;cursor:pointer}
+button:hover,button:focus-visible,button[aria-pressed=true]{background:#234438;border-color:var(--mint)}
+button.primary{background:var(--mint);color:#10291e;border-color:var(--mint)}
+.choice{margin:16px 0;justify-content:center}
+.names{margin-bottom:7px;font:600 13px monospace;color:var(--dim);gap:0}
+.names span{width:50%;padding-left:6px}
+.screen{position:relative;background:#000;border-radius:8px;overflow:hidden}
+canvas{width:100%;display:block}
+.controls{margin:10px 0;flex-wrap:nowrap}
+.controls button{padding:9px 12px}
+input{flex:1;min-width:30px;accent-color:var(--mint)}
+output{font:13px monospace;color:var(--dim);white-space:nowrap}
+#result{color:var(--mint);text-align:center}
+.bar{justify-content:space-between}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{border-bottom:1px solid var(--line);padding:9px 6px;text-align:right}
+th{color:var(--dim);font-size:13px}
+th:first-child,td:first-child{text-align:left}
+td:not(:first-child){font-family:ui-monospace,monospace}
+td.good{color:var(--mint)}td.bad{color:#ffb399}
+small,summary{color:var(--dim);font-size:14px}
+summary{cursor:pointer}
+details{margin-top:22px}
+pre{overflow:auto;font-size:13px}
+#trace,#latencyPlot{margin:6px 0 15px;background:#121f28;border-radius:8px;width:100%;height:145px}
+#hold{margin:18px 0;padding:18px;background:#121f28;border-radius:10px}
+#hold h2{margin:0 0 12px}
+#hold .scale{height:10px;border-radius:3px;background:#253740;margin:4px 0 10px;position:relative}
+#hold .scale span{display:block;height:100%;background:#89c5ff}
+#hold .scale:last-of-type span{background:var(--mint)}
+#hold .scale i{position:absolute;height:16px;top:-3px;width:2px;background:#ffd582}
+#hold b{font-variant-numeric:tabular-nums}
+.dot{color:#89c5ff}.dot.b{color:var(--mint)}.spacer{flex:1}
+@media(max-width:620px){td,th{font-size:12px;padding:8px 3px}body{font-size:14px}button{padding:10px}output{font-size:11px}.choice,.controls{gap:6px}#mode{font-size:11px}.names{font-size:11px}.controls button{padding:9px}}
+</style>
+<main>
+<header><span><i class="logo"></i>Receiver lab</span><span id="mode"></span></header>
+<h1 id="title">Which picture would you fly with?</h1>
+<p id="intro">Look for disappearing wires, unstable detail and readable voltage digits. Both views show the same signal at the same instant. The order is randomized.</p>
+<section id="watch" hidden>
+<div class="names"><span id="left">Left</span><span id="right">Right</span></div>
+<div class="screen"><canvas id="screen" width="1440" height="540" aria-label="Synchronized receiver outputs"></canvas></div>
+<video muted loop playsinline preload="auto" hidden></video>
+<div class="controls">
+<button id="play">Play</button>
+<button id="prev" aria-label="Previous field">−1</button><button id="next" aria-label="Next field">+1</button>
+<input id="seek" type="range" min="0" value="0" aria-label="Preview field">
+<output id="position"></output></div>
+<div class="bar"><small id="hint">Paired preview · 720 × 540 each</small>
+<select id="layout" aria-label="View"><option value="both">Side by side</option><option value="wipe">Wipe</option><option value="diff">Difference ×4</option><option value="left">Left only</option><option value="right">Right only</option></select></div>
+<input hidden style="width:100%" id="wipe" aria-label="Wipe position" type="range" value="50">
+<div class="choice" id="choices">
+<button data-vote="0">Left</button><button data-vote="2">Tie</button><button data-vote="1">Right</button>
+<button data-vote="3" class="primary">Reveal scores</button>
+</div>
+<p id="result" aria-live="polite"></p>
+</section>
+<section id="details" hidden>
+<div class="bar"><h2>Modeled row latency</h2><small>Lower is faster · B minus A</small></div>
+<table><thead><tr><th>Metric</th><th class="control"></th><th class="trial"></th><th>Change</th></tr></thead>
+<tbody id="latency"></tbody></table>
+<details open><summary>Mean latency per interval (ms) · <span class="dot">● A</span> / <span class="dot b">● B</span></summary>
+<canvas id="latencyPlot" width="1600" height="260" aria-label="Mean row latency in milliseconds by interval"></canvas>
+<small id="latencyNote"></small></details>
+<p>Delay runs from phase input to scaled rows becoming ready, including buffering, host processing and queues. All emitted rows count, even during loss. Gaps mean no output. The model excludes RF processing, transport and panel scanout.</p>
+<div id="hold" hidden>
+<h2>Time waiting for later lines</h2>
+<div class="bar"><span class="control"></span><span class="spacer"></span><b id="old"></b></div>
+<div class="scale"><span></span><i></i></div>
+<div class="bar"><span class="trial"></span><span class="spacer"></span><b id="new"></b></div>
+<div class="scale"><span></span><i></i></div>
+<small id="budget"></small>
+</div>
+<div class="bar"><h2 id="count"></h2><select id="subset" aria-label="Scoring subset"><option value="paired">Matched intervals</option><option value="all">All with reference</option></select></div>
+<p id="note"></p>
+<div id="quality">
+<table><thead><tr><th>Display metric</th><th class="control"></th><th class="trial"></th><th>Change</th></tr></thead><tbody id="scores"></tbody></table>
+<p><small>Arrows show the preferred direction. Changes in percent scores are percentage points. Wire and OSD scores measure contrast and pixel agreement on the chart. They do not measure human recognition.</small></p>
+</div>
+<div class="bar"><h2 id="traceLabel">Brightness error</h2><small><span class="dot">●</span> <span class="control"></span>　<span class="dot b">●</span> <span class="trial"></span></small></div>
+<canvas id="trace" width="1600" height="260" aria-label="Time series for both paths"></canvas>
+<small id="traceNote"></small>
+<h2>Signal and timing</h2>
+<table><thead><tr><th>Per run</th><th class="control"></th><th class="trial"></th></tr></thead><tbody id="cost"></tbody></table>
+<p id="limits"></p>
+<details><summary>Run settings</summary><pre id="settings"></pre></details>
+</section>
+</main>
+<script type="application/json" id="data">{{REPORT}}</script>
+<script type="application/json" id="series">{{TRACE}}</script>
+<script type="text/plain" id="video">{{VIDEO}}</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const run=JSON.parse($('data').textContent), trace=JSON.parse($('series').textContent);
+const s=run.settings, movie=$('video').textContent, v=document.querySelector('video');
+const experiment=s.experiment;
+const control=s.method==='compare'?'Whole field':'Upstream';
+const trial=({field:'Whole field',rows:'Streaming',compare:'Streaming'})[s.method]||experiment;
+const ref=['chart','video','image'].includes(s.source), fps=s.standard==='PAL'?50:60000/1001;
+const swap=crypto.getRandomValues(new Uint8Array(1))[0]&1;
+const n=run.intervals, frames=Math.min(n,s.preview), pair=swap?[trial,control]:[control,trial];
+$('mode').textContent=s.standard+' · '+s.mhz+' MHz · '+(ref?s.preset+' / '+s.cnr+' dB':'IQP recording');
+if(s.source!=='chart') $('intro').textContent='Compare detail, stability and motion at the same signal time. Each visit randomizes the order.';
+const chart=$('screen'), pen=chart.getContext('2d');
+let revealed=false;
+function paint(){
+  if(v.readyState<2)return;
+  const layout=$('layout').value;
+  const width=layout==='both'?1440:720;
+  if(chart.width!==width)chart.width=width;
+  if(layout==='wipe'){
+    const x=Math.round(720*$('wipe').value/100);
+    if(x)pen.drawImage(v,720*swap,0,x,540,0,0,x,540);
+    if(x<720)pen.drawImage(v,720*(1-swap)+x,0,720-x,540,x,0,720-x,540);
+    pen.fillStyle='#a2eac7';pen.fillRect(x,0,2,540);
+  }else if(layout==='diff'){
+    pen.drawImage(v,0,0,720,540,0,0,720,540);
+    pen.globalCompositeOperation='difference';
+    pen.drawImage(v,720,0,720,540,0,0,720,540);
+    pen.globalCompositeOperation='source-over';
+    const pixels=pen.getImageData(0,0,720,540);
+    for(let i=0;i<pixels.data.length;i+=4)
+      for(let k=i;k<i+3;k++)pixels.data[k]*=4;
+    pen.putImageData(pixels,0,0);
+  }else for(let j=0;j<2;j++){
+    if(layout!=='both'&&layout!==['left','right'][j])continue;
+    pen.drawImage(v,720*(swap^j),0,720,540,layout==='both'?j*720:0,0,720,540);
+  }
+  let i=Math.min(frames-1,Math.floor(v.currentTime*fps+0.001));
+  $('seek').value=i;
+  $('position').textContent=(i+1)+' / '+frames;
+}
+function tick(){paint();if(!v.paused)requestAnimationFrame(tick);}
+function pause(){v.pause();$('play').textContent='Play';}
+function jump(i){pause();v.currentTime=(Math.max(0,Math.min(frames-1,i))+.15)/fps;}
+$('play').onclick=()=>{if(!v.paused)return pause();v.play().then(()=>{$('play').textContent='Pause';tick();}).catch(()=>{$('hint').textContent='Playback unavailable. Try opening the saved HTML in a browser.';});};
+$('seek').oninput=e=>jump(+e.target.value);
+$('prev').onclick=()=>jump(+$('seek').value-1);
+$('next').onclick=()=>jump(+$('seek').value+1);
+$('wipe').oninput=paint;
+$('layout').onchange=()=>{
+  const layout=$('layout').value;
+  $('wipe').hidden=layout!=='wipe';
+  $('hint').textContent=layout==='diff'?'Compressed preview differences ×4 · scores use uncompressed pixels':'Paired preview · 720 × 540 each';
+  paint();names();
+};
+function names(){
+  ['left','right'].forEach((id,i)=>{
+    $(id).textContent=(i?'Right':'Left')+(revealed?' · '+pair[i]:'');
+    $(id).hidden=!['both','wipe',id].includes($('layout').value);
+  });
+}
+const metrics=[
+ ['y_mae','Brightness error ↓',0],['uv_mae','Color error ↓',0],['large','Large errors ↓',0],
+ ['edge_pct','Edge retention ↑',1],['wire_pct','Wire retention ↑',1],['osd_pct','OSD agreement ↑',1],
+ ['temporal_mae','Temporal error ↓',0],['motion_mae','Moving detail error ↓',0]];
+function row(where,label,...values){
+  const tr=$(where).insertRow();
+  for(const val of [label,...values])tr.insertCell().textContent=val;
+  return tr;
+}
+function scores(){
+  const view=$('subset').value;
+  $('scores').replaceChildren();
+  if((view==='paired' && !run.matched) || !run.A.with_reference) {
+    row('scores',view==='paired'?'No matched intervals':'No clean reference','—','—','—');
+    return;
+  }
+  for(const [key,title,up] of metrics){
+    const a=run.A[view][key], b=run.B[view][key];
+    if(a==null||b==null)continue;
+    const f=x=>x.toFixed(key==='large'?0:2)+(up?'%':'');
+    let d=b-a;
+    const r=row('scores',title,f(a),f(b),(d>0?'+':'')+d.toFixed(2)+(up?' pp':''));
+    if(Math.abs(d)>.005)r.lastChild.className=(d>0)===!!up?'good':'bad';
+  }
+}
+function showLatency(){
+  const a=run.timing.A,b=run.timing.B;
+  for(const [key,label] of [['latency_mean_us','Mean'],['latency_p99_us','P99'],['latency_max_us','Worst'],
+                           ['buffer_mean_us','Buffering'],['late_pct','Late rows']]){
+    const pct=key==='late_pct';
+    const format=(x,delta=false)=>x==null?'—':(delta&&x>0?'+':'')+
+      (pct?x:x/1000).toFixed(pct?2:3)+(pct?(delta?' pp':'%'):' ms');
+    const d=run.delta[key];
+    const tr=row('latency',label,...[a,b].map(t=>format(t.rows?t[key]:null)),format(d,true));
+    if(d!=null&&Math.abs(d)>=(pct ? .005 : .5))tr.lastChild.className=d<0?'good':'bad';
+  }
+  $('latencyNote').textContent='Intervals 1–'+n+' · '+a.rows+' rows on A / '+b.rows+' on B'+
+    (s.trial==='upstream'?' · Identical code on both paths. Differences reflect host timing variation.':'');
+  plot('latencyPlot',run.latency_ms);
+}
+function plot(id='trace',series=trace){
+  const c=$(id), g=c.getContext('2d'), w=c.width, h=c.height;
+  const high=Math.max(.1,...series.flat().filter(x=>x!==null));
+  g.font='21px monospace';g.fillStyle='#b2c7d0';
+  for(let i=0;i<=2;i++){
+    let y=21+i*(h-48)/2;
+    g.fillText((high*(1-i/2)).toFixed(1),10,y+6);
+    g.fillStyle='#2c4350';g.fillRect(82,y,w-100,1);g.fillStyle='#b2c7d0';
+  }
+  for(let j=0;j<2;j++){
+    g.strokeStyle=j?'#a2eac7':'#89c5ff';g.lineWidth=j?3:5;
+    g.setLineDash(j?[8,5]:[]);g.beginPath();let previous=false;
+    series.forEach((p,i)=>{
+      if(p[j]===null){previous=false;return;}
+      const x=82+i*(w-104)/Math.max(1,n-1),y=21+(1-p[j]/high)*(h-48);
+      if(previous)g.lineTo(x,y);else {g.moveTo(x,y);g.lineTo(x+1,y);}
+      previous=true;
+    });g.stroke();
+  }
+  if(id!=='trace')return;
+  $('traceLabel').textContent=ref?'Brightness error':'Fresh, locked output';
+  $('traceNote').textContent='Intervals 1–'+n+(ref?' · Mean absolute luma error in 8-bit codes. Gaps indicate missing clean output.':' · 1 = valid output, 0 = missing, unlocked or interrupted.');
+}
+function reveal(vote){
+  revealed=true;pause();names();$('choices').hidden=true;$('details').hidden=false;
+  $('title').textContent=(trial===experiment?'':experiment+' · ')+control+' vs '+trial;
+  document.querySelectorAll('.control').forEach(el=>el.textContent=control);
+  $('intro').textContent=ref?'Independent clean receiver · 1440 × 1080 NV12 scores before video compression':'Radio recording · Reference-free timing and lock comparison';
+  $('result').textContent=vote===2?'You marked a tie.':vote<2?'You preferred '+pair[vote]+'.':'';
+  document.querySelectorAll('.trial').forEach(el=>el.textContent=trial);
+  if(run.timing.A.rows && run.timing.B.rows && ['compare','rows','field'].includes(s.method)){
+    $('hold').hidden=false;
+    const waits=[run.timing.A.buffer_mean_us,run.timing.B.buffer_mean_us];
+    const range=Math.max(1,s.lead_us,...waits)*1.05;
+    document.querySelectorAll('.scale').forEach((bar,i)=>{
+      $(i?'new':'old').textContent=(waits[i]/1000).toFixed(3)+' ms';
+      bar.querySelector('span').style.width=100*waits[i]/range+'%';
+      bar.querySelector('i').style.left=100*s.lead_us/range+'%';
+    });
+    $('budget').textContent='Mean wait per output row. Gold marks the '+s.lead_us+' µs budget. The previews are synchronized for picture comparison. Timing is measured separately.';
+  }
+  $('count').textContent=run.matched+' / '+n+' matched intervals';
+  $('note').textContent='Pictures differed in '+run.changed_matched+' matched intervals and '+run.changed+' intervals overall. '+
+    (run.matched<n?'Overall counts include unmatched intervals. ':'')+
+    (ref?'A match requires one fresh field per path, both locks, correct height, no gap and alignment within one line of the clean reference.':
+         'There is no clean reference for this file. Picture differences alone cannot rank the decoders.');
+  $('quality').hidden=$('subset').hidden=!ref;
+  if(ref)scores();
+  showLatency();
+  plot();
+  const pairStat=(label,key)=>row('cost',label,run.A[key]??'—',run.B[key]??'—');
+  pairStat('Valid intervals','valid');pairStat('No field completed','missing');
+  if(ref)pairStat('Usable intervals','usable');
+  if(s.drop)pairStat('First usable pair after loss','return');
+  const cost=(label,fn)=>row('cost',label,...['A','B'].map(k=>fn(run.timing[k])));
+  cost('Lost samples',t=>t.lost_samples);
+  cost('Mean row hold',t=>(t.buffer_mean_us/1000).toFixed(2)+' ms');
+  cost('Row hold p99',t=>(t.buffer_p99_us/1000).toFixed(2)+' ms');
+  cost('Worst row hold',t=>(t.buffer_max_us/1000).toFixed(2)+' ms');
+  cost('Peak pending lines',t=>t.pending_peak);
+  cost('Over budget from hold alone',t=>t.rows?(100*t.blocked_rows/t.rows).toFixed(2)+'%':'—');
+  cost('Late rows',t=>t.rows?(100*t.late_rows/t.rows).toFixed(1)+'%':'—');
+  cost('Decoder p99 / piece',t=>t.decode_p99_us.toFixed(1)+' µs');
+  cost('Display p99 / batch',t=>t.filter_p99_us.toFixed(1)+' µs');
+  cost('Filter per field',t=>t.fields && t.trial_calls?(t.trial_us/t.fields).toFixed(1)+' µs':'—');
+  cost('Filter p99 / call',t=>t.trial_calls?t.trial_p99_us.toFixed(1)+' µs':'—');
+  cost('Receiver state',t=>(t.state_bytes/1048576).toFixed(2)+' MiB');
+  $('limits').textContent='Lead budget '+s.lead_us+' µs. Hold counts the wait for later lines. Late rows also include host computation and queues. Field filters run once per field. Streaming filters run multiple calls per batch. These timings exclude the actual panel, transport and device scheduling. State excludes trial storage. '+(ref?'Usable requires valid output and brightness error below 25.':'');
+  $('settings').textContent=JSON.stringify(s,null,2);
+}
+$('subset').onchange=scores;
+for(const btn of document.querySelectorAll('[data-vote]'))btn.onclick=()=>reveal(+btn.dataset.vote);
+if(movie){
+  $('watch').hidden=false;$('seek').max=frames-1;
+  v.onloadeddata=v.onseeked=paint;
+  v.onerror=()=>{$('hint').textContent='Browser cannot decode the embedded video. Scores remain available.';};
+  v.src='data:video/mp4;base64,'+movie;
+  if(s.trial==='upstream')reveal(3);
+}else reveal(3);
+</script>
+</html>

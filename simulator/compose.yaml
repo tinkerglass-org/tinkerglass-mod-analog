@@ -1,0 +1,19 @@
+name: tinkerglass-analog-lab
+services:
+  lab:
+    build:
+      context: ..
+      dockerfile: simulator/Dockerfile
+    init: true
+    user: "${LAB_USER:-1000:1000}"
+    ports:
+      - "127.0.0.1::8765"
+    volumes:
+      - ./results:/results:Z
+
+# Keep the lab off Docker's shared bridge and block direct container peers.
+networks:
+  default:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"

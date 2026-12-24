@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Analog Lab · FPV decoder simulator</title>
+<link rel="stylesheet" href="/player.css">
+</head>
+<body>
+<header>
+ <div class="wrap head">
+  <div class="logotype"><svg aria-hidden="true" viewBox="0 0 40 40"><rect width="40" height="40" rx="11"/><path d="M5 21h7l4-12 7 22 4-13 2 3h6" fill="none" stroke="#111710" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>Analog Lab</div>
+  <div class="drop lab-picker">
+   <button id="experiment" aria-expanded="false" aria-label="Choose experiment"><i data-icon="wave"></i><span id="name"></span><i data-icon="chevron"></i></button>
+   <div class="menu" id="experiments" hidden></div>
+  </div>
+  <span class="spacer"></span>
+  <button id="benchSummary" class="quiet" title="Benchmark settings"></button>
+  <div id="runBar">
+   <button id="go" disabled>Run benchmark</button>
+   <button id="configure" title="Benchmark settings" aria-label="Benchmark settings"><i data-icon="tune"></i></button>
+  </div>
+  <button id="guide" class="quiet" title="Guide and keyboard shortcuts"><i data-icon="help"></i><span>Guide</span></button>
+  <div class="drop">
+   <button id="export" aria-expanded="false" aria-label="Export" disabled><i data-icon="download"></i><span>Export</span><i data-icon="chevron"></i></button>
+   <div class="menu right" id="exports" hidden>
+    <button id="saveImage">Comparison PNG</button>
+    <button id="saveStats">Measurement CSV</button>
+    <button id="saveConfig">Settings JSON</button>
+   </div>
+  </div>
+  <button id="stop" class="quiet" hidden>Stop lab</button>
+ </div>
+</header>
+<main class="wrap">
+ <section id="scope" class="preview" aria-label="Comparison player">
+  <div class="toolbar">
+   <div class="drop">
+    <button id="source" aria-expanded="false" title="Choose source"><i data-icon="film"></i><span id="sourceName">Acadia coast</span><i data-icon="chevron"></i></button>
+    <div class="menu" id="sources" hidden>
+     <button data-source="demo">Acadia coast</button><button data-source="bars">Color bars</button>
+     <button data-source="test">Moving test chart</button>
+     <button id="importMenu"><i data-icon="upload"></i>Open media…</button>
+     <button id="openIQ">Replay IQP1…</button>
+     <button id="framing" aria-pressed="false">Show full 4:3 output</button>
+    </div>
+   </div>
+   <button id="import" class="square" title="Open a video or image" aria-label="Open media"><i data-icon="upload"></i></button>
+   <input type="file" id="file" accept="image/*,video/*,.json" hidden>
+   <span class="divider"></span>
+   <div class="segments" aria-label="Video standard" id="standard">
+    <button data-value="ntsc" aria-pressed="true">NTSC</button><button data-value="pal" aria-pressed="false">PAL</button>
+   </div>
+   <span class="spacer"></span>
+   <div class="segments" aria-label="View" id="view">
+    <button data-value="side" aria-pressed="true" title="Show both decoders"><i data-icon="side"></i>Side by side</button>
+    <button data-value="wipe" aria-pressed="false" title="Drag to compare"><i data-icon="wipe"></i>Wipe</button>
+    <button data-value="reference" aria-pressed="false" title="View the clean decoded reference"><i data-icon="image"></i>Reference</button>
+   </div>
+   <button class="square" id="expand" aria-label="Full screen" title="Full screen · F"><i data-icon="expand"></i></button>
+  </div>
+  <div id="stage" class="side">
+   <figure class="left" aria-label="Upstream decoder">
+    <canvas id="screenA" width="640" height="240"></canvas>
+    <figcaption><b>A</b>Upstream</figcaption>
+   </figure>
+   <figure class="right" aria-label="Experimental decoder">
+    <canvas id="screenB" width="640" height="240"></canvas>
+    <figcaption><b>B</b><span id="candidateName">Candidate</span></figcaption>
+   </figure>
+   <figure class="clean" aria-label="Unimpaired decoder output">
+    <canvas id="screenC" width="640" height="240"></canvas>
+    <figcaption>Clean reference</figcaption>
+   </figure>
+   <div id="separator"><span><i data-icon="arrows"></i></span></div>
+   <input type="range" id="wipe" min="0" max="100" value="50" aria-label="Wipe position">
+   <div id="loading" role="status">Preparing signal…</div>
+   <div id="syncWarning" hidden></div>
+  </div>
+  <div class="transport">
+   <button class="play" id="play" aria-label="Pause" title="Play or pause · Space"><i data-icon="pause"></i></button>
+   <button class="quiet square" id="restart" aria-label="Restart" title="Restart with the same seed · R"><i data-icon="restart"></i></button>
+   <button class="quiet square" id="step" aria-label="Next field" title="Next field · →"><i data-icon="step"></i></button>
+   <span class="clock mono" id="position">00:00.00</span>
+   <input aria-label="Seek" id="seek" type="range" min="0" max="600" value="0" step="1">
+   <span class="clock mono" id="duration">00:10.00</span>
+   <button class="quiet square" id="loop" aria-label="Loop" aria-pressed="true" title="Loop"><i data-icon="loop"></i></button>
+   <button class="quiet square" id="snap" aria-label="Save comparison image" title="Save comparison PNG"><i data-icon="camera"></i></button>
+  </div>
+ </section>
+ <section class="instruments" aria-label="Simulation controls and measurements">
+  <article id="channel">
+   <div class="row heading"><i data-icon="signal"></i><h2>Signal conditions</h2><span class="spacer"></span>
+    <button id="reset" class="quiet" title="Reset signal controls"><i data-icon="reset"></i>Reset</button>
+   </div>
+   <div class="segments" id="presets" aria-label="Channel preset">
+   </div>
+   <div id="sliders"></div>
+  </article>
+  <article id="filter">
+   <div class="row heading"><i data-icon="wave"></i><h2><span id="method"></span></h2><span class="spacer"></span>
+    <button id="enabled" class="switch" role="switch" aria-checked="true" aria-label="Enable candidate"><span></span></button>
+   </div>
+   <div id="amountSlot"></div>
+   <div id="strengthSlot"></div>
+   <p id="baselineNote" hidden>Both paths use the same receiver. Look for identical pictures and matching errors.</p>
+   <button id="action" class="primary" hidden>Run dropout</button>
+   <div class="smallrows">
+    <div class="row"><span id="label1"></span><strong id="value1"></strong></div>
+    <div class="row"><span id="label2"></span><strong id="value2"></strong></div>
+   </div>
+  </article>
+  <article id="measure">
+   <div class="row heading"><i data-icon="chart"></i><h2><span id="metric"></span></h2>
+    <button class="quiet hint" id="info" title="How this is measured" aria-label="How this is measured"><i data-icon="info"></i></button>
+    <span id="delta" class="mono">—</span>
+   </div>
+   <div class="readings">
+    <div><span><em></em>Upstream</span><strong id="aError">—</strong></div>
+    <div><span><em></em>Candidate</span><strong id="bError">—</strong></div>
+   </div>
+   <div class="plot"><canvas id="graph" aria-label="Errors by field"></canvas></div>
+   <div class="legend"><span>Last 120 fields</span><button class="quiet" id="summary" disabled>Run summary</button></div>
+  </article>
+ </section>
+ <footer>
+  <div class="status"><span id="light"></span><span id="runStatus">Starting</span><span class="dot">·</span><span id="perf"></span></div>
+  <span class="detail">Live preview · 15.36 MS/s</span><span class="detail" id="fieldSize">640 × 240</span>
+  <button id="settings" class="quiet"><i data-icon="tune"></i>Channel options</button>
+ </footer>
+ <div id="sessionEnd" hidden role="status">
+  <h2 id="endTitle">You can close this tab</h2>
+  <p>Saved reports stay in the results folder. Use the Start launcher to reopen Analog Lab.</p>
+ </div>
+ <div id="status" role="status"></div>
+ <article id="timing" hidden>
+ <div class="row heading"><i data-icon="clock"></i><h2>Native benchmark</h2>
+  <span class="spacer"></span><select id="cases" hidden aria-label="Benchmark case"></select>
+ </div>
+ <p id="timingSettings"></p>
+ <div id="scores">
+ <div class="summary" id="quality"></div>
+ <canvas id="timingGraph" width="1120" height="266" aria-label="Modeled delay by input interval in milliseconds"></canvas>
+ <table>
+  <thead><tr><th>Metric</th><th id="pathA"></th><th id="pathB"></th><th>B − A</th></tr></thead>
+  <tbody id="timingRows"></tbody>
+ </table>
+ <p>Delay runs from phase input to scaled rows becoming ready, including buffering, host work and queues. Timing covers all output rows and excludes RF processing, transport and panel scanout.</p>
+ <nav id="downloads"></nav>
+ <details id="reportPanel"><summary>Playback and full report</summary>
+  <iframe id="report" title="Native receiver comparison"></iframe>
+ </details>
+ </div>
+</article>
+
+ <div id="notice" role="alert" hidden></div>
+</main>
+<dialog id="benchmark" aria-labelledby="benchTitle">
+ <div class="row heading"><h2 id="benchTitle">Benchmark settings</h2><button class="quiet square close" aria-label="Close"><i data-icon="close"></i></button></div>
+ <form id="setup">
+  <p id="plan"></p>
+  <label>Input<select name="input"><option value="player">Current player source</option><option value="capture">IQP1 recording</option></select></label>
+  <div id="capture" hidden>
+   <label>IQP1 file (up to 512 MiB)<input type="file" id="iqFile" required></label>
+   <label>Packet format<select name="packing"><option value="compact">Compact</option><option value="padded">Padded CP · 4096 bytes</option><option value="derived">Lab export · corrected PHASE8</option></select></label>
+   <p>Replay uses recorded samples. Synthetic controls and clean reference scores do not apply.</p>
+  </div>
+  <label>Native paths A / B<select name="method"></select></label>
+  <p id="description"></p>
+  <div class="grid">
+   <label>Bandwidth<select name="mhz"><option value="20">20 MHz</option><option value="10">10 MHz</option></select></label>
+   <label>Intervals<input name="fields" value="60" type="number" min="1" max="240" required></label>
+   <label>Row budget (µs)<input name="lead_us" type="number" min="0" max="100000" value="1000" required></label>
+   <label id="clockDrift">Clock error (ppm)<input name="ppm" type="number" min="-1000" max="1000" step="any" value="20" required></label>
+  </div>
+  <div id="synthetic">
+   <details><summary>Signal loss and capture</summary>
+    <label><input type="checkbox" name="acquire_clean"> Acquire on a clean signal</label>
+    <div class="grid">
+     <label>Drop at interval<input type="number" name="drop" min="1" placeholder="Off"></label>
+     <label>Duration<input type="number" name="duration" value="12" min="1" max="240"></label>
+     <label>Gap at interval<input type="number" name="gap" min="1" placeholder="Off"></label>
+     <label>Lost samples<input type="number" name="lost" value="15360" min="1" max="240000"></label>
+     <label>Restart at interval<input name="restart" type="number" min="1" placeholder="Off"></label>
+    </div>
+    <label id="save"><input name="save_iqp" type="checkbox"> Export corrected PHASE8</label>
+   </details>
+   <label id="matrix"><input name="matrix" type="checkbox"> Run chart at both standards and bandwidths</label>
+  </div>
+  <label id="preview"><input name="preview" type="checkbox" checked> Include playback in the report</label>
+  <p id="note"></p>
+  <div class="row"><button type="submit" class="primary">Run benchmark</button>
+   <button type="button" class="quiet" id="done">Done</button></div>
+ </form>
+</dialog>
+<dialog id="results">
+ <div class="row heading"><h2>Run summary</h2><button class="quiet square close" aria-label="Close"><i data-icon="close"></i></button></div>
+ <p id="sample"></p>
+ <div class="smallrows">
+  <div class="row"><span>Fields scored</span><strong id="lockedCount"></strong></div>
+  <div class="row"><span>Upstream mean</span><strong id="avgA"></strong></div>
+  <div class="row"><span>Candidate mean</span><strong id="avgB"></strong></div>
+  <div class="row"><span>Change in error</span><strong id="improvement"></strong></div>
+  <div class="row"><span>Changed luma samples</span><strong id="changedY"></strong></div>
+ </div>
+ <p id="summaryHint"></p>
+ <button id="downloadResults" class="primary">Save measurements (CSV)</button>
+</dialog>
+<dialog id="options">
+ <div class="row heading"><h2>Channel options</h2><button class="quiet square close" aria-label="Close"><i data-icon="close"></i></button></div>
+ <label class="row seed">Noise seed<input id="seed" required type="number" min="1" max="4294967295" step="1" value="1337"></label>
+ <p>Restart with the same seed and settings to repeat the channel. A seek rebuilds the decoder history at the selected position.</p>
+ <button id="applyOptions" class="primary">Apply &amp; restart</button>
+</dialog>
+<dialog id="instructions">
+ <div class="row heading"><h2>Using Analog Lab</h2><button class="quiet square close" aria-label="Close"><i data-icon="close"></i></button></div>
+ <p>Choose an experiment beside the logo. Preview uses one simulated FM path and scores unscaled decoder fields. Playback may skip source positions to follow video time. Step advances one field. Both receivers see the same impaired samples.</p>
+ <h3>Run benchmark</h3>
+ <p>The native benchmark starts from the beginning. Synthetic runs use the selected source and signal controls with four simulated antenna paths. IQP1 replay uses recorded samples. Both receivers get identical phase bytes and keep separate decoder and picture histories. The benchmark applies upstream picture filters and scaling.</p>
+ <p>Use the settings beside Run benchmark for bandwidth, row budget, streaming methods, loss events and IQP1 replay. Streaming runs only in the native benchmark. Check how many intervals matched before comparing picture errors. Overall changes include intervals when either receiver lost lock.</p>
+ <h3 id="how"></h3>
+ <p id="explain"></p>
+ <p id="score"></p>
+ <h3>Stress the link</h3>
+ <p>Lower the carrier-to-noise ratio, add a delayed reflection, mix in packet interference or deepen periodic fades. CNR is nominal, before those effects. The model cannot predict distance or flight safety.</p>
+ <p>Pause and toggle the candidate to bypass it. Changing source, seed or experiment resets history. Preview exports cover the last 6,000 observations. Native reports and downloads are separate.</p>
+ <div class="keys"><kbd>Space</kbd> Play / pause <kbd>→</kbd> Step <kbd>R</kbd> Restart <kbd>F</kbd> Full screen</div>
+ <p class="credits">Acadia B-Roll: Peaks and Scenery · NPS Video, public domain. Edited excerpt.<br>OpenDJI · LAP87 and contributors · MIT<br>toolya — https://toolya.dev · AGPL-3.0-or-later</p>
+</dialog>
+<script type="module" src="/player.js"></script>
+</body>
+</html>

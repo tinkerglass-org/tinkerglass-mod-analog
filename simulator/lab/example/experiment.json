@@ -1,0 +1,11 @@
+{
+  "id": "example",
+  "name": "Monochrome example",
+  "description": "Blend decoded color toward neutral without changing brightness.",
+  "stage": "picture",
+  "methods": ["field"],
+  "sources": ["mono.c"],
+  "controls": [
+    {"id": "strength", "label": "Desaturation", "type": "slider", "min": 0, "max": 100, "default": 50}
+  ]
+}
