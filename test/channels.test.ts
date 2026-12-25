@@ -28,10 +28,6 @@ const SPEC_PUB_SRC = `
 #include <stdlib.h>
 #include <time.h>
 #include "spectrum.h"
-static int64_t mono_ms(void) {
-  struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
-  return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
 int main(int argc, char **argv) {
   if (argc < 5) return 2;
   const char *scope = argv[1];
@@ -48,7 +44,7 @@ int main(int argc, char **argv) {
   s.req_id = body_req;
   s.sweeps = (uint32_t)(sweeps > 0 ? sweeps : 1);
   s.cursor = 0;
-  s.ts_ms = mono_ms() + (INT64_C(1) << 32) - age_ms;
+  s.ts_ms = spec_now_ms() + (INT64_C(1) << 32) - age_ms;
   for (int i = 0; i < s.count; i++) {
     int dbm = worst ? -84 : -78;
     if (worst) {
