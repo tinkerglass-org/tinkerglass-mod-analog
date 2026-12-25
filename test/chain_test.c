@@ -204,7 +204,7 @@ static int run(const char *path, int despike, int odd, int lowpass, int follow, 
             k = left < PIECE ? left : PIECE;
             V.jumps += noise_steps(p, (int)k); V.steps += k;
             if (fm_cvbs_process_phase8(&D, p, k) > 0) { field_end(); field_begin(); }
-            else if (D.phase_changed) field_begin();
+            else if (D.phase_changed) { V.jumps = V.steps = 0; field_begin(); }
             else field_grow(D.cur_line - (D.out_h == 288 ? 23 : 20));
         }
         at += n;

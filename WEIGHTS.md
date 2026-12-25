@@ -15,21 +15,24 @@ h was the correlation with the strongest antenna, smoothed over some 0.5 ms. Tha
 
 ## The method
 
-Per piece of 2016 samples (0.13 ms), from every 32nd, in integers:
+Per piece of 2016 samples (0.13 ms on the radio with `cp_offload`, or 3966 samples / 0.26 ms per four-antenna frame on the goggles with `cp_offload` off), from every 32nd, in integers:
 
 1. y = the samples combined with the last piece's weights. c = each antenna's correlation with y. As y is cleaner than any one
-   antenna, 63 samples are enough without smoothing, and the weights follow antennas that turn quickly.
+   antenna, 63 samples are enough (124 on the 3966-sample goggles frame) without smoothing, and the weights follow antennas that turn quickly.
 2. Signal S = |c|² / |y|², less what chance and the antenna's own part in y add. Where S is over a quarter of the power p2, FM's
    constant envelope says it more exactly: S = sqrt(2 p2² - p4), with p4 the mean 4th power.
-3. Noise = p2 - S, averaged over some 64 pieces (8 ms); one piece moves it by 5 % at most.
+3. Noise = p2 - S, averaged with an age-dependent shift (reaching 6 once settled at age 40: ~8 ms on `cp_offload`, ~17 ms on the goggles).
+   Once settled, one piece clamped to 4× the previous noise moves it by ~5 % at most (`3/64`); early on adaptation is faster (at age 16,
+   shift 3, an estimate 4× the previous noise raises the stored value by 37.5 %).
 4. Weights in proportion to conj(c) / N, 8 bits.
-5. A burst is over 4 times the strongest antenna's last power on one antenna, and not on all. For up to 48 pieces (6 ms; Wi-Fi sends for 5.5 at most) the signal is
-   taken to be as it was before, and all else is noise, so that antennas the burst hardly reaches still give a picture.
+5. A burst requires both conditions: at least one antenna is over 4 times the strongest antenna's last power, and at least one antenna's
+   current power is less than twice its own previous power. For up to 48 pieces (~6.3 ms on `cp_offload`, ~12.4 ms on the goggles at 15.36 MS/s;
+   Wi-Fi sends for 5.5 ms at most) the signal is taken to be as it was before, and all else is noise, so that antennas the burst hardly reaches still give a picture.
 
    After that the weights go on from the ones before, on purpose, and do not start again from the strongest antenna: with an interferer that
    stays on one antenna (simulated, 10 to 22 dB over a signal all four have) the sum keeps 9 dB, the best there is; started again by
-   power it takes the interferer for the signal (-6 to -21 dB). A signal that appears at once after silence is in the sum after 8 ms at
-   most, with the other antennas up to 20 dB weaker.
+   power it takes the interferer for the signal (-6 to -21 dB). A signal that appears at once after silence is in the sum after ~8 ms on
+   `cp_offload` (~17 ms on the goggles) at most, with the other antennas up to 20 dB weaker.
 
 The idea of weighing by noise from the 2nd and 4th moments came up through fpvDROID (Auburn), which has it from Play RX; the method
 and the code here are our own.

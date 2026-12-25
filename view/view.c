@@ -265,7 +265,11 @@ static void *scaler(void *arg) {
             const double sent = P.sent[i];
             state = P.quit ? DROP : P.state[i];
             pthread_mutex_unlock(&P.mu);
-            if (state == DROP) break;
+            if (state == DROP) {
+                /* Do not let rows calm() cached from an abandoned field leak into a later field. */
+                if (lines > 0) calm.h = 0;
+                break;
+            }
             if (!b && !(b = screen_get())) { g_out.no_buffer++; state = DROP; }
             const uint64_t t0 = now_us();
             if (b) {

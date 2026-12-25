@@ -2315,9 +2315,9 @@ static int half_line_field(fm_cvbs_demod_t *d)
     for (uint32_t k = 1; k <= 3u && !len; k++)
         if (gap % k == 0u && ((gap / k >= 524u && gap / k <= 526u) || (gap / k >= 624u && gap / k <= 626u))) len = gap / k;
     const int since = (int)(d->line_ctr - at / 2u), half = (int)(at & 1u);
+    if (len) std_vote(d, (int)(len / 2u));
     if (d->v_locked && 2 * (d->cur_line - since) + (d->vs_frac >= 0.5f) == half) { d->vw_hits = 0; return 0; }
     d->vw_hits = len ? d->vw_hits + 1 : 0;
-    if (len) std_vote(d, (int)(len / 2u));
     if (d->vw_hits < (d->v_locked ? 2 : 1)) return 0;
     const int done = d->cur_line > 100;
     if (done) d->frames_completed++;
