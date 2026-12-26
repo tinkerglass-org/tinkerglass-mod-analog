@@ -134,9 +134,8 @@ The measurements in the other chapters are the Goggles 3's.
 - **Radio.** Four antennas, none in the headband. DJI's firmware receives with two of them; words in its RAM turn on the others.
   Its search knows two slots and gives only one of them a bandwidth of its own, so another bandwidth takes a tune. What was
   measured on the way is in [N3-receiver-notes.md](N3-receiver-notes.md).
-- **Panel.** An LCD of 60 Hz whose timing is not ours to set. For NTSC its pixel clock runs 0.1 % slower, for PAL the panel goes to
-  DJI's own 50 Hz mode, and the clock follows the camera from there. A picture's end puts both back, the service does after one
-  that died, and the next picture after a service that did.
+- **Panel and USB.** N3 uses whole fields and reads the USB transfer directly. It keeps the stock panel clock
+  and does not map physical memory.
 - **Menu.** DJI's UI has no More menu on the N3. The tinkerglass console is the first row of the main menu (middle button), so where
   this file says More > tinkerglass, it is **tinkerglass** there.
 - **2.4 GHz.** DJI's module stays on: how to put it to sleep is not known here. Keep the goggles some metres from a 2.4 GHz
@@ -182,9 +181,9 @@ polls the ring's write pointer and combines each piece as soon as its last sampl
 the radio's other core only puts the header on and hands the buffer to the USB controller as it is, without the firmware's copy
 and without the empty packet that ends a transfer. So eight pieces run into one transfer of the goggles, which
 [view/radio.c](view/radio.c) does not wait for: it sees each piece's last word arrive in the transfer's memory. The kernel maps
-that memory uncached, so it is read through a second, cached mapping, found once at the start by signing the pages and looking for
-the signatures in the RAM the kernel does not call reserved ([view/ram_free.h](view/ram_free.h)); where `/dev/mem` refuses,
-through the slow one. The piece is cleaned in the thread that received it. The radio's core sleeps at
+that memory uncached. Goggles 3 can use a second, cached mapping found by signing the pages and looking for
+the signatures in available RAM ([view/ram_free.h](view/ram_free.h)). N3 uses the uncached mapping.
+The piece is cleaned in the thread that received it. The radio's core sleeps at
 nearly every tick of its clock, between two pieces: the radio's other tasks need that time, or it goes down. A piece waits
 under 0.04 ms for it (simulated).
 
@@ -226,7 +225,7 @@ demodulates, decodes line by line and scales every line as it comes in. It is sh
 A single-sample spike in the demodulated video, which is what a click of the receiver is, is replaced by the mean of its two
 neighbours (and only if it lies outside their range by more than 1.3 rad: edges are left as they are).
 
-**The panel.** The lines are written into the picture that is on the panel, 0.4 ms before it draws them (0.75 ms without the small
+**The Goggles 3 panel.** The lines are written into the picture that is on the panel, 0.4 ms before it draws them (0.75 ms without the small
 pieces: whole frames come late more often), instead of
 collecting a field first. For that the panel has to run exactly as fast as the camera: its timing is set once per picture,
 to the camera's field rate (NTSC 59.94 Hz, PAL 50 Hz) within 20 millionths, and from then on its pixel clock follows the
@@ -333,10 +332,9 @@ ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that i
   are about to change are compared first. If one differs, it is left alone.
 - **The panel gets its timing back.** Analog changes its blanking only, for 59.94 or 50 Hz, with DJI's own calls, and goes back to
   the mode it found when the picture ends. A timing of one's own must not stay: DJI's player would bring the panel to a standstill after a
-  video. After a crash it stays until the picture begins and ends again, or a power cycle. The Goggles N3 get no timing of
-  ours, only DJI's 50 Hz mode for PAL; after a crash the service sets the 60 Hz mode again.
-- **The panel's clock gets its rate back.** While a picture is shown, the fraction of the PLL behind the panel's pixel clock
-  is written directly, by at most 250 millionths (on the Goggles N3 from 999 below DJI's rate, 21 in PAL): the kernel has no call for it and never changes it after boot. The DSI
+  video. After a crash it stays until the picture begins and ends again, or a power cycle. The N3 uses stock timing.
+- **The Goggles 3 panel clock gets its rate back.** While a picture is shown, the PLL fraction moves by up to
+  250 millionths. The kernel has no call for it and never changes it after boot. The DSI
   link's reference, the front camera's clock and the second display path come from the same PLL and move with it. It is
   written only where the device tree names the known PLL, marks its rate as one the kernel leaves alone, and its
   registers read as its own rate, or as what a run that was killed may have left of it. While it follows, it moves by

@@ -16,6 +16,8 @@
 
 #define TG_ANALOG_TEST 1
 #include "../entry.c"
+int viewer_prepare(const char *files) { return files != NULL; }
+void viewer_launch(char *hook, char *const env[]) { (void)hook; (void)env; abort(); }
 #include "../movtime.c"
 #include "../record.c"
 #include "../playback.c"

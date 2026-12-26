@@ -248,7 +248,9 @@ static const tg_host *H;
 static char g_dir[96], g_cmd[192], g_conf[192], g_status[192];
 static char g_enter[192], g_menu[192], g_launch[192], g_leave[192];
 static char g_flying[192];
-static char g_lock[192], g_radio[192], g_view[300], g_hook[300], g_out[300], g_home[300];
+static char g_lock[192], g_radio[192], g_hook[300], g_out[300], g_home[300];
+int viewer_prepare(const char *files);
+void viewer_launch(char *hook, char *const env[]);
 
 /* One consumed press. Returns 0 on a clean decision, -1 when nothing should
  * happen (the files are consumed either way: a press is a press). */
@@ -336,7 +338,6 @@ static void service_start(void)
         if (strncmp(environ[i], "LD_PRELOAD=", 11) &&
             (strncmp(environ[i], "TG_", 3) || !strncmp(environ[i], "TG_CURRENT_DIR=", 15))) env[n++] = environ[i];
     env[n] = NULL;
-    char *argv[] = { g_view, (char *)"serve", g_hook, NULL };
     pid_t pid = fork();
     if (pid == 0) {
         if (fork() != 0) _exit(0);
@@ -346,7 +347,7 @@ static void service_start(void)
         if (out < 0) out = nul;
         if (out >= 0) { dup2(out, 1); dup2(out, 2); }
         for (int fd = 3; fd < 1024; fd++) close(fd);   /* the UI's devices */
-        execve(g_view, argv, env);
+        viewer_launch(g_hook, env);
         _exit(127);
     }
     if (pid > 0) waitpid(pid, NULL, 0);
@@ -581,10 +582,10 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_radio, sizeof g_radio, "%s/radio", g_dir);
     entry_run_paths(H, g_dir);
     char files[200];
-    H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files);
-    if (TG_PATHS_VIEW_BIN[0] == '/') snprintf(g_view, sizeof g_view, "%s", TG_PATHS_VIEW_BIN);
-    else snprintf(g_view, sizeof g_view, "%s/%s", files, TG_PATHS_VIEW_BIN);
-    snprintf(g_hook, sizeof g_hook, "%s/assets/radio_hook.bin", files);
+    if (H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files) <= 0) return -1;
+    if (!viewer_prepare(files)) return -1;
+    int hn = snprintf(g_hook, sizeof g_hook, "%s/assets/radio_hook.bin", files);
+    if (hn < 0 || hn >= (int)sizeof g_hook) return -1;
     snprintf(g_flying, sizeof g_flying, "%s/" FILES_FLYING, g_dir);
     unlink(g_flying);
     unlink(g_leave);      /* a marker from a UI that died unclaimed is stale */

@@ -3,10 +3,11 @@
 // Run: pnpm test (or tsx --test mods/analog/test/entry.test.ts)
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../host/testing.ts";
-import { g3Contract } from "./host-contract.ts";
+import { genHeader } from "../../../host/cli/src/gen.ts";
+import { contractOf, g3Contract } from "./host-contract.ts";
 import { fileURLToPath } from "node:url";
 import { tmpDir } from "../../../host/leftovers.ts";
 
@@ -24,6 +25,18 @@ before(() => {
   ], { stdio: "inherit" });
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
+
+test("each platform starts its own installed viewer with a separate hook argument", () => {
+  for (const platform of ["zv300", "zv902"] as const) {
+    writeFileSync(join(BIN, "tg_contract.h"), genHeader(platform));
+    const bin = join(BIN, "launcher-" + platform);
+    execFileSync("cc", [
+      "-include", contractOf(BIN, platform), "-I", BIN, "-Wall", "-Werror",
+      "-Wl,--wrap=execve", "-o", bin, join(DIR, "viewer_launcher_test.c"),
+    ]);
+    execFileSync(bin);
+  }
+});
 
 test("freshness, armed, the entry table, and the tune command", () => {
   const r = spawnSync(join(BIN, "entry_test"), { encoding: "utf8" });

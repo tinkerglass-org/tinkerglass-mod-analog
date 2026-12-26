@@ -7,6 +7,15 @@
  * killed may have left, nothing is written. */
 #include "trim.h"
 #include "../gen/tg_analog_contract.h"
+#if TG_CP_LAYOUT == 2
+/* N3 keeps SELinux enforcing. Use the existing whole-field fallback. */
+int trim_open(void) { return -1; }
+int trim_back(void) { return -1; }
+void trim_base(double ppm) { (void)ppm; }
+void trim_set(double ppm) { (void)ppm; }
+void trim_own(void) {}
+void trim_close(void) {}
+#else
 #include <fcntl.h>
 #include <math.h>
 #include <stdint.h>
@@ -82,3 +91,4 @@ void trim_close(void) {
 }
 
 int trim_back(void) { const int rc = trim_open(); if (rc == 0) trim_close(); return rc; }
+#endif

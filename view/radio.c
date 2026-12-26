@@ -54,7 +54,9 @@ static struct {
     int refused, unclean;               /* CP did not answer; the receiver started badly (Goggles N3) */
     int wait;                           /* ms for the next transfer */
     uint8_t *sbuf[SMALL_URBS];          /* theirs then: the kernel's own memory, so that a piece is seen before its transfer ends */
+#if TG_CP_LAYOUT == 1
     const uint8_t *twin[SMALL_URBS];    /* the same memory, cached (twins_find); NULL: not found */
+#endif
     void (*direct)(radio_frame_t *);    /* atomic */
     unsigned piece;                     /* the next one in the transfer `head` */
     uint64_t beat;                      /* ns: when the last one came */
@@ -242,7 +244,9 @@ int radio_ready(void) {
 
 static void release(void) {
     for (int i = 0; i < SMALL_URBS; i++) {
+#if TG_CP_LAYOUT == 1
         if (R.twin[i]) { munmap((void *)(uintptr_t)R.twin[i], IQP_SMALL_URB); R.twin[i] = NULL; }
+#endif
         if (R.sbuf[i]) { munmap(R.sbuf[i], IQP_SMALL_URB); R.sbuf[i] = NULL; }
     }
     close(R.fd); R.fd = -1;             /* first: the kernel may still receive into buf */
@@ -394,6 +398,7 @@ static void copy_uncached(uint8_t *d, const uint8_t *s, unsigned n) {
     memcpy(d, s, n);
 }
 
+#if TG_CP_LAYOUT == 1
 /* ---- the transfers' memory a second time ----
  * The kernel maps it for us without the cache, because the USB controller writes past it: reading 4 KiB takes 22 us. The same pages
  * through /dev/mem are cached: 3 us, the lines thrown out before every read (measured 2026-12-19, 0 stale words). Only ever read.
@@ -417,7 +422,7 @@ static void twins_find(void) {
     FILE *const io = fopen("/proc/iomem", "r");
     const int n = io ? ram_free(io, r, 48) : 0;
     if (io) fclose(io);
-    const int m = open("/dev/mem", O_RDONLY | O_CLOEXEC);
+    const int m = open(TG_PATH_DEV_MEM, O_RDONLY | O_CLOEXEC);
     unsigned found = 0, twins = 0;
     if (m < 0 || !n) { if (m >= 0) close(m); fprintf(stderr, "radio: its transfers are read past the cache\n"); return; }
     memset(at, 0, sizeof at);
@@ -455,6 +460,8 @@ static void twins_find(void) {
     close(m);
     fprintf(stderr, "radio: %u of %u transfers are read through the cache, found in %.0f ms\n", twins, SMALL_URBS, (double)(now_us() - t0) / 1e3);
 }
+
+#endif
 
 /* The next piece, as soon as its last word is in memory; its transfer goes on. The thread sleeps until just before it is due.
  * `beat` keeps the radio's rhythm: a late wake-up does not move the next one. */
@@ -499,15 +506,22 @@ static int take_frame(unsigned bytes) {
     radio_frame_t *f = full || take ? &spare : &R.ring[R.wr % RING];
     f->body = f->u.bytes + sizeof f->u.h;
     if (R.small) {
-        const uint8_t *const p = piece_wait(), *const c = R.twin[R.head] ? R.twin[R.head] + R.piece * IQP_SMALL_BYTES : NULL;
+        const uint8_t *const p = piece_wait();
         if (!p) return -1;
+#if TG_CP_LAYOUT == 1
+        const uint8_t *const c = R.twin[R.head] ? R.twin[R.head] + R.piece * IQP_SMALL_BYTES : NULL;
         if (c) {
             lines_drop(c, IQP_SMALL_BYTES);
             memcpy(f->u.bytes, c, take ? sizeof f->u.h : IQP_SMALL_BYTES);
             if (take) f->body = c + sizeof f->u.h;
-        } else copy_uncached(f->u.bytes, p, IQP_SMALL_BYTES);
+        } else
+#endif
+            copy_uncached(f->u.bytes, p, IQP_SMALL_BYTES);
     } else if (read_exact(f->u.bytes, bytes) < 0) return -1;
     if (f->u.h.magic != IQP_MAGIC || f->u.h.n + sizeof f->u.h > bytes) return -1;
+    const unsigned fmt = f->u.h.fmt & IQP_FMT_MASK;
+    if (R.small && (fmt != IQP_FMT_IQ8_MRC4 || f->u.h.n != IQP_SMALL_N)) return -1;
+    if (!R.small && !iqp_payload_fits(fmt, f->u.h.n, bytes)) return -1;
     if (R.epoch_wait && --R.epoch_wait == 0) { R.epoch++; R.gain_in = R.gain_now; }
     f->led = (R.first.a[3] & IQP_F_FAST_GAIN) && f->u.h.shift >= IQP_GAIN_LEAST;
     if (f->led) {
@@ -814,7 +828,9 @@ int radio_start(int antennas, uint32_t flags) {
             }
             R.sbuf[i] = m;
         }
+#if TG_CP_LAYOUT == 1
         if (R.small) twins_find();
+#endif
     }
     if (pthread_create(&R.th, NULL, reader, NULL) != 0) return -1;
     R.running = 1;
