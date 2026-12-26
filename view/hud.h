@@ -6,6 +6,7 @@
 #ifndef ANALOG_HUD_H
 #define ANALOG_HUD_H
 
+#include "alarm.h"
 #include "g3_analog_hud.h"
 #include "radio.h"
 #include "settings.h"
@@ -66,6 +67,9 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
  * Returns 1 published, 0 nothing changed, -1 the file could not be made; with the HUD off the file goes. */
 typedef struct { char path[256]; tg_popup_hdr *map; size_t len; } hud_out_t;
 int hud_publish(hud_out_t *o, const g3h_cache_t *c);
+
+/* Any thread: how often each alarm was sent to the UI since the start (alarm.h's levels), for radio.log */
+void hud_alarms(unsigned out[ALARM_LEVELS]);
 
 typedef void (*hud_sample_fn)(hud_in_t *in);
 /* The thread takes the overlay's lock, waiting while another writer holds it. A frame a previous writer left (a

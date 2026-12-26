@@ -79,6 +79,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain; how much follows the noise the decoder measures on the sync pulses, and on a weak link it also mends the dots that clicks leave. Applies at once. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
+| `signal_alarm` | Soft | Beeps when the picture gets weak ([below](#signal-alarm)): `Off`, `Soft`, `Loud`. Applies within a second. |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, the weak-picture level (`weak`, 0 off), signal, gain and
 the samples lost to the ring and to pauses, the fields with rows that came too late for the panel (clear and noisy
@@ -292,6 +293,7 @@ In the mod's run folder (`run/analog/`):
 |---|---|---|
 | `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
 | `service.log` | service and its children | what they print, emptied at 256 KiB; the console's Logs shows it as Analog |
+| `beep.sock` | the UI's part ([beeper.c](beeper.c)) | the analog programs send their beeps here ([beep.h](beep.h)) |
 
 Live Spectrum snapshots travel over a RAM-only abstract-namespace `AF_UNIX` `SOCK_DGRAM` socket bound by `channels` (no files written in `run/analog/` during continuous sweeps).
 
@@ -384,6 +386,31 @@ size; a change shows within a second.
 - Level: `signal_db`, the frames' peak less the gain: dB, not an RSSI.
 - The dump engine's mask bits 0..3 are R0 R1 A2 A3 (AnalG3N's names): R0 and R1 are the crossed pair in the middle of
   the headset, A2 the left and A3 the right of the antennas that fold out (covered by hand, 2026-12-13).
+
+## Signal alarm
+
+The goggles' buzzer says that the picture gets weak, so that the pilot need not look for it on the HUD. It goes by what the
+reception HUD shows, whether that is on the screen or not ([view/alarm.h](view/alarm.h)), and is armed by three seconds of a good
+picture: an empty channel is silent.
+
+| | When | Beeps |
+|---|---|---|
+| weak | the HUD's amber for a second: the strongest antenna down to one bar for two seconds, or under 80 % of the lines on time | two short, again every 10 s |
+| bad | the HUD's red for 0.6 s: under 60 % of the lines on time | three quick high ones, every 1.6 s, after 16 s every 5 s |
+| lost | "No video signal" | two long low ones, every 1.6 s for 5 s, then silence until the next good picture |
+
+A better level counts after two seconds, so fading does not start an alarm anew each time. Switching a transmitter off sounds like
+a lost picture. `radio.log`'s 10 s line counts the alarms sent to the UI. It is a help, not a guarantee.
+
+The Sounds mod's volume and its Off apply to the alarm too while its Apply to all sounds is on. At that mod's default of 50 % the
+notes have a duty of 6 % instead of 12 % (Soft) and 15 % instead of 35 % (Loud).
+
+The picture's program sends each pattern as a datagram (`run/analog/beep.sock`, [beep.h](beep.h)) to the UI process, where
+[beeper.c](beeper.c) plays it with DJI's `BuzzerManager::playBack`, as the Sounds mod does.
+
+Tested in a fork on this mod's v0.7.0, on one Goggles 3 with an NTSC camera (flights of 2026-12-23, 12.6 minutes in sync): the weak
+alarm sounded twice in flight, the lost one each time the transmitter was switched off. On this version only host tests have run. Not
+tried on a Goggles N3; without DJI's buzzer player there the log says so and nothing beeps.
 
 ## Credits
 
