@@ -36,12 +36,13 @@ settings open over an O4 picture.
 | Tile | |
 |---|---|
 | Search | OK: a new search of the band, then the channel list. With a picture on air it asks for a second OK (`OK?`), as the list does: a search takes the picture away for about 13 s (9 s at 10 MHz) |
+| Picture | OK: [brightness, contrast and colour](#brightness-contrast-and-colour) |
 | Band | Up/Down: the band letter |
 | Channel | Up/Down: the channel number |
 | Frequency | what band and channel give; **OK TO TUNE** over it while they are not tuned yet |
 | Signal | the picture's level, bars from its sync, NTSC or PAL; green with a picture, amber with a carrier only |
 
-Left/Right move between Search, Band and Channel. Up/Down only choose; a choice not yet tuned shows in
+Left/Right move between Search, Picture, Band and Channel. Up/Down only choose; a choice not yet tuned shows in
 amber. OK on Band or Channel tunes it; Back closes without tuning, and so does 10 s without a key. Only
 channels the radio takes (5470 to 5969 MHz) are offered: band X, L1-4, D1-3, U1-7 and H8 are skipped.
 In DJI's menus and panels the joystick stays theirs: the picture's process (`view/quickkey.c`) claims the key
@@ -60,6 +61,27 @@ through core.display's lease, which keeps it from the UI only while the UI shows
 | Camera view | a double tap on the goggles does nothing while analog is on: DJI's camera view cannot show beside the picture, and switching it off crashed DJI's media service again and again. Analog chosen while the camera view is on closes it first; if it does not close, analog is refused with a message |
 
 O4's link, battery and connection displays are hidden while analog is on.
+
+### Brightness, contrast and colour
+
+The quick bar's **Picture** opens a page over the live picture ([adjust.c](adjust.c)): the camera, brightness, contrast and
+colour from -10 to +10, and Reset. Each of four cameras keeps its own values; the goggles cannot tell cameras apart, so the pilot
+chooses. The values are the analog picture's: O4 is not touched.
+
+- Brightness: 5 codes of 255 a step. Contrast: 5 % a step about the middle grey, 0.5 to 1.5. Colour: none at -10, about 1.9 times
+  at +10.
+- They are applied to the decoder's 640-pixel lines ([view/picture.c](view/picture.c), `field_tone`), after the filters, which go by
+  the noise in the decoder's own levels, and before the picture is scaled. With all three at 0 nothing is done and the picture is the
+  same bit for bit.
+- The flight controller's OSD is in the picture and changes with it. The levels its text is found by move along; where white is
+  driven to its end, more of the picture can pass for text.
+- A change goes to the viewer as a datagram and holds from the next field after the viewer has taken it. `picture.conf` is written
+  1.5 s after the last change or when the bar closes, and read when a picture starts.
+- DJI's recorder records the panel, so recordings have it too.
+
+Tested in a fork on this mod's v0.7.0, on one Goggles 3 with an NTSC camera: on the bench and in the flights of 2026-12-23 with
+brightness -2, contrast +3 and colour +1. What it costs in time on the goggles is not measured. On this version only host tests have
+run. Not tried on a Goggles N3 or with a PAL camera.
 
 ### Settings
 
@@ -279,6 +301,7 @@ In the mod's data folder (`analog_dir` in [contract/device.json](https://github.
 | `analog.conf` | UI, channel list, service | `key=value`, atomic: `mode`, the remembered channel, `scan_bands` (1: a first search only of the common bands) |
 | `analog.status` | service, picture | `state`, `link`, `video`, `noise`, `sync`, `lines` (% of lines whose sync came on time; from 50 there is a `link`, and after two seconds `video`, also where the transmitter measures as noisy), `signal_db`, `channel`, `freq_mhz`, `standard` |
 | `scan-results.txt` | search | `band ch freq nf level est_dbm hit` |
+| `picture.conf` | the quick bar | `camera` (1 to 4, the one in use) and brightness, contrast, colour for each ([tone.h](tone.h)) |
 | `radio-clock` | picture | how far the radio's clock is off the goggles', in ppm |
 | `radio` | service | the boot in which the radio is ours; without a running service the UI starts one to clean up |
 | `analog-enter`, `menu.cmd`, `analog-leave` | the preload | a press in Select Aircraft, on its way to the entry worker |
@@ -290,6 +313,7 @@ In the mod's run folder (`run/analog/`):
 
 | File | Who writes | What |
 |---|---|---|
+| `picture.sock` | the viewer | the quick bar sends brightness, contrast and colour here as they change |
 | `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
 | `service.log` | service and its children | what they print, emptied at 256 KiB; the console's Logs shows it as Analog |
 

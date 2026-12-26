@@ -4,6 +4,7 @@
 #ifndef ANALOG_PICTURE_H
 #define ANALOG_PICTURE_H
 #include <stdint.h>
+#include "../tone.h"
 
 #define FIELD_W  640
 #define FIELD_H  288            /* PAL; NTSC has 240 lines */
@@ -80,10 +81,15 @@ typedef struct {
     uint8_t text[FIELD_H][PIC_WIDE / OSD_BLOCK];
     uint16_t white[2][FIELD_H];             /* per line: this field's and the one before */
     int h, lower, osd;                      /* osd > 0: the rule applies */
+    uint8_t osd_white, osd_black;           /* OSD_WHITE and OSD_BLACK, as field_tone leaves them */
     int taps_h, taps_out_h;                 /* field and picture heights the tables below are for */
     row_tap_t luma[2][PIC_H], text_taps[2][PIC_H], chroma[2][PIC_H / 2];  /* by lower */
     int16_t need[2][2][PIC_H / 2];          /* [lower][osd > 0][row / 2]: picture_ready's lowest line */
 } scaler_t;                                 /* one per thread of use */
+/* Brightness, contrast and colour (../tone.h) of the field's lines, after field_calm, which goes by the
+ * noise in the decoder's own codes and keeps its lines as they were, and before picture_across. After picture_begin, once
+ * for each line. */
+void field_tone(scaler_t *s, const tone_t *t, field_t *f, int line0, int line1);
 /* Before the field's first line */
 void picture_begin(scaler_t *s, const field_t *f);
 /* First across for the field's lines, then down for the picture's rows [row0, row1) (even numbers)

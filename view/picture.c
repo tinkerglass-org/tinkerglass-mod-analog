@@ -193,6 +193,7 @@ static void across3(const uint8_t *src, int in, uint8_t *dst) {
 #define OSD_SURE  16
 
 PER_WIDTH void find_text(scaler_t *s, int l, int width) {
+    const uint8_t white = s->osd_white, black = s->osd_black;
     const uint8_t *p = s->across[l % RING];
     uint8_t *text = s->text[l];
     unsigned n = 0;
@@ -207,10 +208,10 @@ PER_WIDTH void find_text(scaler_t *s, int l, int width) {
         const uint8x16_t h4 = vpmaxq_u8(vpmaxq_u8(vpmaxq_u8(x[0], x[1]), vpmaxq_u8(x[2], x[3])), vpmaxq_u8(vpmaxq_u8(x[4], x[5]), vpmaxq_u8(x[6], x[7])));
         const uint8x16_t l4 = vpminq_u8(vpminq_u8(vpminq_u8(x[0], x[1]), vpminq_u8(x[2], x[3])), vpminq_u8(vpminq_u8(x[4], x[5]), vpminq_u8(x[6], x[7])));
         const uint8x8_t hi = vpmax_u8(vget_low_u8(h4), vget_high_u8(h4)), lo = vpmin_u8(vget_low_u8(l4), vget_high_u8(l4));
-        const uint8x8_t t = vand_u8(vcge_u8(hi, vdup_n_u8(OSD_WHITE)), vcle_u8(lo, vdup_n_u8(OSD_BLACK)));
+        const uint8x8_t t = vand_u8(vcge_u8(hi, vdup_n_u8(white)), vcle_u8(lo, vdup_n_u8(black)));
         vst1_u8(text + b, vand_u8(t, vdup_n_u8(1)));
         if (vget_lane_u64(vreinterpret_u64_u8(t), 0)) {
-            const uint8x16_t w = vdupq_n_u8(OSD_WHITE);
+            const uint8x16_t w = vdupq_n_u8(white);
             uint8x16_t c[8];
             for (int i = 0; i < 8; i++) c[i] = vcgeq_u8(x[i], w);       /* -1 each, summed mod 256 */
             const uint8x16_t c4 = vpaddq_u8(vpaddq_u8(vpaddq_u8(c[0], c[1]), vpaddq_u8(c[2], c[3])), vpaddq_u8(vpaddq_u8(c[4], c[5]), vpaddq_u8(c[6], c[7])));
@@ -224,9 +225,9 @@ PER_WIDTH void find_text(scaler_t *s, int l, int width) {
         for (int x = 0; x < OSD_BLOCK; x++) {
             hi = p[x] > hi ? p[x] : hi;
             lo = p[x] < lo ? p[x] : lo;
-            c = (uint8_t)(c + (p[x] >= OSD_WHITE));
+            c = (uint8_t)(c + (p[x] >= white));
         }
-        text[b] = hi >= OSD_WHITE && lo <= OSD_BLACK;
+        text[b] = hi >= white && lo <= black;
         n += text[b] ? c : 0;
     }
     s->white[0][l] = (uint16_t)n;
@@ -234,6 +235,7 @@ PER_WIDTH void find_text(scaler_t *s, int l, int width) {
 
 /* Native 2x: scan source pixels directly in 8-px blocks (= 16 doubled output px) without writing s->across */
 static void find_text_2x(scaler_t *s, const field_t *f, int l) {
+    const uint8_t white = s->osd_white, black = s->osd_black;
     const uint8_t *p = f->y[l];
     uint8_t *text = s->text[l];
     unsigned n = 0;
@@ -246,10 +248,10 @@ static void find_text_2x(scaler_t *s, const field_t *f, int l) {
                                       vpmax_u8(vpmax_u8(x[4], x[5]), vpmax_u8(x[6], x[7])));
         const uint8x8_t l4 = vpmin_u8(vpmin_u8(vpmin_u8(x[0], x[1]), vpmin_u8(x[2], x[3])),
                                       vpmin_u8(vpmin_u8(x[4], x[5]), vpmin_u8(x[6], x[7])));
-        const uint8x8_t t = vand_u8(vcge_u8(h4, vdup_n_u8(OSD_WHITE)), vcle_u8(l4, vdup_n_u8(OSD_BLACK)));
+        const uint8x8_t t = vand_u8(vcge_u8(h4, vdup_n_u8(white)), vcle_u8(l4, vdup_n_u8(black)));
         vst1_u8(text + b, vand_u8(t, vdup_n_u8(1)));
         if (vget_lane_u64(vreinterpret_u64_u8(t), 0)) {
-            const uint8x8_t w = vdup_n_u8(OSD_WHITE);
+            const uint8x8_t w = vdup_n_u8(white);
             uint8x8_t c[8];
             for (int i = 0; i < 8; i++) c[i] = vcge_u8(x[i], w);
             const uint8x8_t c4 = vpadd_u8(vpadd_u8(vpadd_u8(c[0], c[1]), vpadd_u8(c[2], c[3])),
@@ -264,9 +266,9 @@ static void find_text_2x(scaler_t *s, const field_t *f, int l) {
         for (int x = 0; x < OSD_BLOCK / 2; x++) {
             hi = p[x] > hi ? p[x] : hi;
             lo = p[x] < lo ? p[x] : lo;
-            c = (uint8_t)(c + (p[x] >= OSD_WHITE));
+            c = (uint8_t)(c + (p[x] >= white));
         }
-        text[b] = hi >= OSD_WHITE && lo <= OSD_BLACK;
+        text[b] = hi >= white && lo <= black;
         n += text[b] ? 2u * c : 0;
     }
     s->white[0][l] = (uint16_t)n;
@@ -291,6 +293,8 @@ void picture_begin(scaler_t *s, const field_t *f) {
     if (s->taps_h != f->h || s->taps_out_h != g_height) build_taps(s, f->h, g_height);
     s->h = f->h;
     s->lower = f->lower;
+    s->osd_white = OSD_WHITE;
+    s->osd_black = OSD_BLACK;
 }
 
 /* Field line l across into its place in the ring */
@@ -699,6 +703,50 @@ void field_lines_from_argb(field_t *f, const uint32_t *argb, int line0, int line
     }
 }
 
+/* tone_luma and tone_chroma over a line, eight pixels at a time in 16 bits: y c and all of the luma's sum stay under
+ * 65536. The compiler's own vectors, so that a PC runs the same code (test/tone_test.c: every set and level) */
+typedef uint8_t u8x8 __attribute__((vector_size(8)));
+typedef int8_t s8x8 __attribute__((vector_size(8)));
+typedef uint16_t u16x8 __attribute__((vector_size(16)));
+typedef int16_t s16x8 __attribute__((vector_size(16)));
+_Static_assert(FIELD_W / 2 % 8 == 0, "tone");
+static void tone_line(uint8_t *y, int n, int gain, int k) {
+    const u16x8 c = (u16x8){ 0 } + (uint16_t)gain, add = (u16x8){ 0 } + (uint16_t)k, least = (u16x8){ 0 } + (uint16_t)(k < 0 ? -k : 0), top = (u16x8){ 0 } + 255;
+    for (int x = 0; x < n; x += 8) {
+        u8x8 p;
+        memcpy(&p, y + x, 8);
+        u16x8 v = __builtin_convertvector(p, u16x8) * c;
+        const u16x8 over = (u16x8)(v > least);
+        v = (((v & over) | (least & ~over)) + add) >> 7;
+        const u16x8 high = (u16x8)(v > top);
+        p = __builtin_convertvector((v & ~high) | (top & high), u8x8);
+        memcpy(y + x, &p, 8);
+    }
+}
+static void tone_colour(uint8_t *c, int n, int gain) {
+    const s16x8 g = (s16x8){ 0 } + (int16_t)gain, low = (s16x8){ 0 } - 128, top = (s16x8){ 0 } + 127;
+    const u8x8 mid = (u8x8){ 0 } + 128;
+    for (int x = 0; x < n; x += 8) {
+        u8x8 p;
+        memcpy(&p, c + x, 8);
+        s16x8 v = (__builtin_convertvector((s8x8)(p ^ mid), s16x8) * g + 32) >> 6;
+        const s16x8 under = (s16x8)(v < low), over = (s16x8)(v > top);
+        v = (v & ~(under | over)) | (low & under) | (top & over);
+        p = (u8x8)__builtin_convertvector(v, s8x8) ^ mid;
+        memcpy(c + x, &p, 8);
+    }
+}
+
+void field_tone(scaler_t *s, const tone_t *t, field_t *f, int line0, int line1) {
+    if (!t->on) return;
+    s->osd_white = tone_luma(t, OSD_WHITE);
+    s->osd_black = tone_luma(t, OSD_BLACK);
+    for (int l = line0; l < line1; l++) {
+        if (t->c != 128 || t->k != 64) tone_line(f->y[l], FIELD_W, t->c, t->k);
+        if (t->s != 64) for (int p = 0; p < 2; p++) tone_colour(f->c[p][l], FIELD_W / 2, t->s);
+    }
+}
+
 static int vote(int v, int up) { v += up ? 1 : -1; return v > 12 ? 12 : v < -12 ? -12 : v; }
 
 int parity_next(parity_t *p, float frac) {
@@ -808,8 +856,10 @@ static void spark_line(calm_t *m, field_t *f, int k, int l) {
             if (V <= mx(mx(A, P), mx(U, D)) + SPARK_T && V >= mn(mn(A, P), mn(U, D)) - SPARK_T) continue;
             y[x] = (uint8_t)((mx(mn(A, P), mn(U, D)) + mn(mx(A, P), mx(U, D)) + 1) >> 1);
             if (x & 1) continue;
-            for (int c = 0; c < 2; c++) {       /* the colour the same way, if it stands out too */
-                const int cx = x >> 1, cA = f->c[c][l - 1][cx], cP = m->c[k][c][l][cx], cU = m->c[!k][c][k ? l : l - 1][cx], cD = m->c[!k][c][k ? l + 1 : l][cx], cV = f->c[c][l][cx];
+            /* the colour the same way, if it stands out too. The line before's is the one kept of it: the field's own is the
+             * same, but may have been through field_tone by now */
+            for (int c = 0; c < 2; c++) {
+                const int cx = x >> 1, cA = m->c[k][c][l - 1][cx], cP = m->c[k][c][l][cx], cU = m->c[!k][c][k ? l : l - 1][cx], cD = m->c[!k][c][k ? l + 1 : l][cx], cV = f->c[c][l][cx];
                 if (cV > mx(mx(cA, cP), mx(cU, cD)) + SPARK_T / 2 || cV < mn(mn(cA, cP), mn(cU, cD)) - SPARK_T / 2)
                     f->c[c][l][cx] = (uint8_t)((mx(mn(cA, cP), mn(cU, cD)) + mn(mx(cA, cP), mx(cU, cD)) + 1) >> 1);
             }
