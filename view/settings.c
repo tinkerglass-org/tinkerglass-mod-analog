@@ -22,6 +22,7 @@ static int choice(const char *v, const char *const *labels, int dflt) {
 }
 static const char *const HUD_SIDE[] = { "Off", "Left", "Right", "Center", NULL };
 static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
+static const char *const ALARM[] = { "Off", "Soft", "Loud", NULL };
 static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
 
 void settings_read(const char *path, analog_settings_t *s) {
@@ -39,6 +40,7 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->hud_side = 3;                    /* Center */
     s->hud_vpos = 2;                    /* Top */
     s->hud_size = 1;                    /* Medium */
+    s->signal_alarm = 1;                /* Soft */
     FILE *f = fopen(path, "r");
     if (!f) return;
     char line[128];
@@ -63,6 +65,7 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 3);
         if (!strcmp(line, "hud_vpos")) s->hud_vpos = choice(v, HUD_VPOS, 2);
         if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);
+        if (!strcmp(line, "signal_alarm")) s->signal_alarm = choice(v, ALARM, 1);
     }
     fclose(f);
 }

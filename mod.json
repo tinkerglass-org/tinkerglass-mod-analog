@@ -57,6 +57,7 @@
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
     "moves the panel's pixel clock by up to 250 millionths (Goggles N3: 0.13 %) through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
     "keeps the goggles awake while analog is on",
+    "beeps with DJI's buzzer player when the analog picture gets weak",
     "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
@@ -201,6 +202,18 @@
       ],
       "live": true,
       "help": "The reception HUD's size."
+    },
+    "signal_alarm": {
+      "type": "enum",
+      "label": "Signal alarm",
+      "default": "Soft",
+      "options": [
+        "Off",
+        "Soft",
+        "Loud"
+      ],
+      "live": true,
+      "help": "Beeps from the goggles' buzzer when the analog picture gets weak: two short beeps near the end of range, three quick ones when the picture tears, two long low ones when it is gone. The Sounds mod's volume and Off apply too while its Apply to all sounds is on. Not a guarantee: a picture can go without a warning."
     },
     "click_filter": {
       "type": "enum",

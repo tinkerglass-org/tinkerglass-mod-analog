@@ -1002,6 +1002,15 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
 #if TG_CP_LAYOUT == 2
     snprintf(n3, sizeof n3, " | cp %.1f at most, align %x, gain set again %u", (double)r.cp_most / IQP_SMALL_N, r.align, r.gain_again);
 #endif
+    static unsigned alarms0[ALARM_LEVELS];
+    unsigned al[ALARM_LEVELS];
+    char alarms[64] = "";
+    hud_alarms(al);
+    if (memcmp(al, alarms0, sizeof al)) {
+        snprintf(alarms, sizeof alarms, " | alarms: weak %u, bad %u, lost %u", al[ALARM_WEAK] - alarms0[ALARM_WEAK],
+                 al[ALARM_BAD] - alarms0[ALARM_BAD], al[ALARM_LOST] - alarms0[ALARM_LOST]);
+        memcpy(alarms0, al, sizeof al);
+    }
     char late[200] = "";
     pthread_mutex_lock(&G.mu);
     if (G.late[0].fields + G.late[1].fields)
@@ -1010,12 +1019,12 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
     memset(G.late, 0, sizeof G.late);
     pthread_mutex_unlock(&G.mu);
     flight_log("t=%.0f %d MHz bw=%s fields/s=%.1f synced=%u%% noise=%.1f%% weak=%d signal_db=%d gain=%d | lost: decoder %.2f%% ring %.2f%% "
-               "pauses %u (%.0f ms) | gain changes %u, restarts %u | hook %.1f cycles/sample, usb %.1f | pairs %u%%%s%s%s",
+               "pauses %u (%.0f ms) | gain changes %u, restarts %u | hook %.1f cycles/sample, usb %.1f | pairs %u%%%s%s%s%s",
                (t - start) / 1e6, mhz, (g_flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", f / s, f ? (V.synced - synced0) * 100 / f : 0,
                g_steps - steps0 ? (g_jumps - jumps0) * 100.0 / (g_steps - steps0) : 0, D.wk, signal_db(pk, pk_gain), pk_gain,
                (g_lost - lost0) * 100.0 / rate, (r.ring_lost - r0.ring_lost) * 100.0 / rate, r.pauses - r0.pauses, (r.paused - r0.paused) * 1000.0 / RADIO_RATE,
                r.gains - r0.gains, r.restarts - r0.restarts, r.packed - r0.packed ? (double)(r.pack_cycles - r0.pack_cycles) / (r.packed - r0.packed) : 0,
-               r.packed - r0.packed ? (double)(r.usb_cycles - r0.usb_cycles) / (r.packed - r0.packed) : 0, one + two ? two * 100u / (one + two) : 0u, n3, share, late);
+               r.packed - r0.packed ? (double)(r.usb_cycles - r0.usb_cycles) / (r.packed - r0.packed) : 0, one + two ? two * 100u / (one + two) : 0u, n3, share, alarms, late);
     last = t; lost0 = g_lost; jumps0 = g_jumps; steps0 = g_steps; fields0 = V.fields; synced0 = V.synced; r0 = r;
 }
 

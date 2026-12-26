@@ -15,6 +15,7 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #include "tg_contract.h"
+#include "../dgram.h"
 
 /* An antenna's bars. The picture falls apart from -82 to -88 dB (safety.md) */
 static int level_bars(int db) { return db >= -55 ? 4 : db >= -65 ? 3 : db >= -75 ? 2 : db >= -85 ? 1 : 0; }
@@ -173,6 +174,18 @@ static void run_path(char *out, size_t n, const char *name) {
     snprintf(out, n, "%s/%s", root && *root ? root : TG_PATH_RUN, name);
 }
 
+static unsigned g_alarms[ALARM_LEVELS];                 /* atomic */
+void hud_alarms(unsigned out[ALARM_LEVELS]) { for (int l = 0; l < ALARM_LEVELS; l++) out[l] = __atomic_load_n(&g_alarms[l], __ATOMIC_RELAXED); }
+
+/* After hud_params: its colour is what the alarm goes by */
+static void hud_alarm(int fd, alarm_t *a, const g3h_params_t *p, int loud) {
+    if (!loud) { alarm_reset(a); return; }
+    const int level = alarm_look(a, p->cvbs_ok, p->quality);
+    if (!level) return;
+    const beep_msg m = alarm_sound(level, loud);
+    if (dgram_send(fd, BEEP_SOCKET, &m, sizeof m)) __atomic_fetch_add(&g_alarms[level], 1u, __ATOMIC_RELAXED);
+}
+
 static void *run(void *arg) {
     (void)arg;
     const struct sched_param sp = { 0 };            /* not the viewer's real-time priority: last in line */
@@ -191,6 +204,8 @@ static void *run(void *arg) {
     analog_settings_t set;
     hud_shown_t shown = { 0 };
     hud_battery_t batt = HUD_BATTERY_NONE;
+    alarm_t alarm = { 0 };
+    const int sounds = dgram_open();
     for (unsigned tick = 0;; tick++) {
         if (tick % 5 == 0) settings_read(R.config, &set);   /* live, as Settings changes them */
         if (tick % 10 == 0) hud_battery_look(&batt, TG_PATH_BLACKBOX_LOG);
@@ -200,11 +215,13 @@ static void *run(void *arg) {
         in.batt_pct = batt.pct;
         in.batt_charging = batt.charging;
         hud_params(&in, &set, &shown, &p);
+        hud_alarm(sounds, &alarm, &p, set.signal_alarm);
         g3h_update_cache(&g_cache, &p);
         const int published = hud_publish(&out, &g_cache) >= 0;       /* else the card may still say --% */
         __atomic_store_n(&g_battery, published && g_cache.main_valid && batt.pct >= 0, __ATOMIC_RELAXED);
         if (wait_quit()) break;
     }
+    if (sounds >= 0) close(sounds);
     g_cache.main_valid = 0;
     hud_publish(&out, &g_cache);                    /* the card goes with the picture */
     return NULL;

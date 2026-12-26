@@ -111,6 +111,33 @@ int main(void) {
     CHECK(p.used == (A2 | A3 | R0 | R1) && p.shown == p.used);
     CHECK(p.bars[G3H_A2] == 4 && p.bars[G3H_A3] == 3 && p.bars[G3H_R1] == 2 && p.bars[G3H_R0] == 0);
 
+    /* the alarm goes by the card's colour, over the socket to the UI (beeper.c); Off forgets what it had heard */
+    {
+        CHECK(d.signal_alarm == 1 && from("signal_alarm=Off\n").signal_alarm == 0 && from("signal_alarm=Loud\n").signal_alarm == 2);
+        char root[] = "/tmp/tg-alarm-XXXXXX", dir[64];
+        if (!mkdtemp(root)) abort();
+        snprintf(dir, sizeof dir, "%s/analog", root);
+        if (mkdir(dir, 0755) < 0 || setenv("TG_RUN_ROOT", root, 1) < 0) abort();
+        alarm_t a = { 0 };
+        g3h_params_t good = { .cvbs_ok = 1, .quality = 3 }, gone = { 0 };
+        const int out = dgram_open(), ui = dgram_listen(BEEP_SOCKET);
+        beep_msg m;
+        unsigned n[ALARM_LEVELS];
+        CHECK(out >= 0 && ui >= 0);
+        for (int i = 0; i < ALARM_ARM; i++) hud_alarm(out, &a, &good, 1);
+        CHECK(!dgram_newest(ui, &m, sizeof m));
+        hud_alarm(out, &a, &gone, 1);
+        CHECK(dgram_newest(ui, &m, sizeof m) && beep_ok(&m, sizeof m) && m.note[0].hz == 2000);
+        hud_alarms(n);
+        CHECK(n[ALARM_LOST] == 1 && n[ALARM_BAD] == 0 && n[ALARM_WEAK] == 0);
+        hud_alarm(out, &a, &gone, 0);
+        CHECK(!a.armed);
+        close(out); close(ui);
+        dgram_unlink(BEEP_SOCKET);
+        rmdir(dir); rmdir(root);
+        unsetenv("TG_RUN_ROOT");
+    }
+
     /* a receiver on its antenna in the headband: its row says so, in its place and with its bars; not with fewer than four */
     CHECK(p.headband == 0 && !strcmp(g3h_ant_name(&p, G3H_A2), "A2"));
     in.headband = 2; hud_params(&in, &d, &shown, &p);
