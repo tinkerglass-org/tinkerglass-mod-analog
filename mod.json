@@ -60,7 +60,7 @@
     "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
-    "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal",
+    "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal, and of the picture's brightness, contrast and colour, kept for four cameras in the mod's data (picture.conf)",
     "shows a reception HUD of antennas, signal bars and channel over the analog picture, through core.display's overlay card"
   ],
   "assets": [
@@ -92,7 +92,8 @@
       },
       "quickbar": {
         "src": [
-          "quickbar.c"
+          "quickbar.c",
+          "adjust.c"
         ],
         "use": [
           "ui"

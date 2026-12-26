@@ -244,6 +244,7 @@ static void *scaler(void *arg) {
 
         field_t *f = &P.f[i];
         picture_begin(&s, f);
+        const tone_t tone = tone_make(tone_unpack(hud_tone()));    /* one for the whole field */
         screen_buf_t *b = NULL;
         int lines = 0, rows = 0, state;
         unsigned late = 0;
@@ -272,6 +273,7 @@ static void *scaler(void *arg) {
                 for (int l = lines; l < have || (state == SHOW && rows < g_height);) {
                     const int e = l + 8 < have ? l + 8 : have;
                     field_calm(&calm, f, l, e);
+                    field_tone(&s, &tone, f, l, e);
                     picture_across(&s, f, l, e);
                     l = e;
                     const int r = state == SHOW && l >= have ? g_height : picture_ready(&s, f, rows, l);
@@ -883,10 +885,14 @@ static int still_wanted(void) {
 
 static int g_video = 1;                 /* status()'s verdict; atomic */
 
+static void tone_read(void);
+
 /* For the HUD's thread, every 200 ms: the lines on time of the last second. Not the fields status() calls clear: a
  * transmitter that deviates far measures as noise with a clean picture */
 static void hud_sample(hud_in_t *in) {
     static hud_lines_t lines;
+    static int listens;                 /* the adjuster is heard from now on (hud.c): what it saved while we started is in the file */
+    if (!listens) { listens = 1; tone_read(); }
     const uint32_t w = __atomic_load_n(&g_heard, __ATOMIC_RELAXED);
     in->ants = w >> 24 & 15u;
     in->headband = w >> 28 & 3u;
@@ -1019,6 +1025,20 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
     last = t; lost0 = g_lost; jumps0 = g_jumps; steps0 = g_steps; fields0 = V.fields; synced0 = V.synced; r0 = r;
 }
 
+/* The adjuster's settings (../adjust.c) as it left them; its changes come over a socket (hud.c) */
+static void tone_read(void) {
+    char path[300], text[256];
+    tone_file_t t;
+    if (!g_status) return;
+    beside_status(path, sizeof path, TONE_FILE);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    text[fread(text, 1, sizeof text - 1, f)] = 0;
+    fclose(f);
+    tone_parse(&t, text);
+    hud_tone_set(tone_pack(t.set[t.camera]));
+}
+
 int main(int argc, char **argv) {
     int mhz = 0, secs = 0, antennas = RADIO_ALL;
     uint32_t flags = RADIO_FLAGS;
@@ -1074,6 +1094,7 @@ int main(int argc, char **argv) {
     g_width = set.shape == PIC_SHAPE_169 ? PIC_WIDE : set.shape == PIC_SHAPE_2X ? PIC_2X_W : PIC_W;
     g_height = set.shape == PIC_SHAPE_2X ? PIC_2X_H : PIC_H;
     picture_init(g_width, g_height);
+    tone_read();
     fm_cvbs_init(&D, RADIO_RATE, 1);
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
     D.no_weak = !set.weak_picture;
