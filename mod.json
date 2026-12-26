@@ -71,6 +71,7 @@
     "preload": {
       "src": [
         "aircraft_switch.c",
+        "beeper.c",
         "capture.c",
         "clip_poll.c",
         "entry.c",

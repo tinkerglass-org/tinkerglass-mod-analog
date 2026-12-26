@@ -292,6 +292,7 @@ In the mod's run folder (`run/analog/`):
 |---|---|---|
 | `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
 | `service.log` | service and its children | what they print, emptied at 256 KiB; the console's Logs shows it as Analog |
+| `beep.sock` | the UI's part ([beeper.c](beeper.c)) | the analog programs send their beeps here ([beep.h](beep.h)) |
 
 Live Spectrum snapshots travel over a RAM-only abstract-namespace `AF_UNIX` `SOCK_DGRAM` socket bound by `channels` (no files written in `run/analog/` during continuous sweeps).
 
