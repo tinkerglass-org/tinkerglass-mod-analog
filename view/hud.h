@@ -9,6 +9,7 @@
 #include "g3_analog_hud.h"
 #include "radio.h"
 #include "settings.h"
+#include "../finder.h"
 #include "tg_popup.h"
 
 /* what the viewer knows, every 200 ms */
@@ -61,6 +62,8 @@ static inline int hud_lines(hud_lines_t *w, uint64_t now) {
  * `low`: the looks at one bar or none, up and down; `weak`: that has lasted. */
 typedef struct { int db, ant[4], sync, low, weak; } hud_shown_t;
 void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *shown, g3h_params_t *out);
+/* The numbers for the finder (../finder.c), each antenna's level as hud_params has it */
+void hud_finder(const hud_in_t *in, finder_sample_t *out);
 
 /* The frame file: a new file renamed over the old one when the HUD moves or changes its size, else only what changed.
  * Returns 1 published, 0 nothing changed, -1 the file could not be made; with the HUD off the file goes. */

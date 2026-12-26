@@ -15,6 +15,7 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #include "tg_contract.h"
+#include "../dgram.h"
 
 /* An antenna's bars. The picture falls apart from -82 to -88 dB (safety.md) */
 static int level_bars(int db) { return db >= -55 ? 4 : db >= -65 ? 3 : db >= -75 ? 2 : db >= -85 ? 1 : 0; }
@@ -109,6 +110,20 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     if (shown->weak && out->quality > 2) out->quality = 2;
 }
 
+void hud_finder(const hud_in_t *in, finder_sample_t *out) {
+    const int any = in->ants != 0;                      /* no frame of the radio yet: signal_db's 0 is no level */
+    *out = (finder_sample_t){ .magic = FINDER_MAGIC, .db = (int16_t)(any ? in->signal_db : FINDER_NO_DB),
+                              .lines = (uint8_t)(any ? in->sync : 0), .four = any && in->four };
+    float max = 0;
+    for (int a = 0; a < 4; a++) if (in->power[a] > max) max = in->power[a];
+    for (int a = 0; a < 4; a++) {
+        const float p = in->power[a];
+        const long db = out->four && max > 0 && p > max * 1e-6f ? in->signal_db + lrintf(10 * log10f(p / max)) : FINDER_NO_DB;
+        out->ant[a ^ TG_ANTS_HUD_SWAP] = (int8_t)(db < FINDER_NO_DB ? FINDER_NO_DB : db > 127 ? 127 : db);
+    }
+    if (in->channel) for (size_t i = 0; i < sizeof out->channel - 1 && in->channel[i]; i++) out->channel[i] = in->channel[i];
+}
+
 static void hud_withdraw(hud_out_t *o) {
     if (unlink(o->path) == 0 || errno == ENOENT) {
         if (o->map) { munmap(o->map, o->len); o->map = NULL; }
@@ -187,6 +202,7 @@ static void *run(void *arg) {
         if (!warned) fprintf(stderr, "hud: the overlay is taken, trying again\n");
         if (wait_quit()) return NULL;
     }
+    const int finder = dgram_open();
     unlink(out.path);                               /* a previous writer's, e.g. after a crash; core.display drops it */
     analog_settings_t set;
     hud_shown_t shown = { 0 };
@@ -197,6 +213,9 @@ static void *run(void *arg) {
         hud_in_t in;
         g3h_params_t p;
         R.sample(&in);
+        finder_sample_t f;
+        hud_finder(&in, &f);
+        dgram_send(finder, FINDER_SOCKET, &f, sizeof f);        /* nobody listens unless the finder is open */
         in.batt_pct = batt.pct;
         in.batt_charging = batt.charging;
         hud_params(&in, &set, &shown, &p);
@@ -207,6 +226,7 @@ static void *run(void *arg) {
     }
     g_cache.main_valid = 0;
     hud_publish(&out, &g_cache);                    /* the card goes with the picture */
+    if (finder >= 0) close(finder);
     return NULL;
 }
 

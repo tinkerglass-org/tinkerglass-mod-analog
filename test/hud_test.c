@@ -119,6 +119,22 @@ int main(void) {
     in.four = 0; hud_params(&in, &d, &shown, &p); CHECK(p.headband == 0);
     in.four = 1; in.headband = 0;
 
+    /* the finder's numbers: each antenna's level as its bars have it; with fewer than four none is known */
+    {
+        finder_sample_t f;
+        hud_in_t all = { .ants = 15, .four = 1, .power = POWER(0, 1, 100, 10), .video = 1, .sync = 95, .signal_db = -50, .channel = "R6" };
+        hud_finder(&all, &f);
+        CHECK(f.magic == FINDER_MAGIC && f.db == -50 && f.lines == 95 && f.four && !strcmp(f.channel, "R6"));
+        CHECK(f.ant[0] == FINDER_NO_DB && f.ant[1] == -70 && f.ant[2] == -50 && f.ant[3] == -60);
+        hud_in_t one = { .ants = ANTS(4), .sync = 40, .signal_db = -61 };
+        hud_finder(&one, &f);
+        CHECK(!f.four && f.db == -61 && f.ant[2] == FINDER_NO_DB && !f.channel[0]);
+        /* no frame of the radio yet: no level, not 0 dB */
+        hud_in_t none = { .channel = "R6" };
+        hud_finder(&none, &f);
+        CHECK(f.db == FINDER_NO_DB && !f.lines && !f.four && f.ant[0] == FINDER_NO_DB && !strcmp(f.channel, "R6"));
+    }
+
     /* near the end of range: amber before the lines fail, once it has been down to one bar for 2 s; as long to go */
     in.signal_db = -74; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 3);
     in.signal_db = -81;
