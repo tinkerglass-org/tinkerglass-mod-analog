@@ -5,7 +5,7 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Changed for tinkerglass: one font (DJI's italic) and the signal's colours only, the caller counts the bars, a row for
+ * Changed for tinkerglass: one font (DJI's italic), the signal's colours, a live MRC engine badge, a row for
  * each antenna in use, no recording (DJI shows its own), a strip for the screen's edge, the places, and the two
  * antennas in the headband.
  */
@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include <string.h>
 #include "../gen/tg_analog_contract.h"
+#include "mrc_engine.h"
 
 #define G3H_SIDE_OFF     0
 #define G3H_SIDE_LEFT    1
@@ -49,6 +50,7 @@ typedef struct {
     int32_t  sig_db;
     int      batt_pct;          /* 0..100 goggles battery, or -1 if unavailable */
     int      batt_charging;     /* 1 while charging */
+    unsigned engine;            /* MRC_NONE leaves the original layout unchanged */
 } g3h_params_t;
 
 #define G3H_MAIN_CAP   (232 * 416)  /* the largest sprite (4:3 XLARGE with 4 antennas + battery) */
@@ -310,6 +312,7 @@ static const uint8_t *g3h_glyph_strokes(char ch, float *out_adv)
     static const uint8_t G_G[] = { P(8,2),P(6,0),P(2,0),P(0,2),P(0,10),P(2,12),P(6,12),P(8,10),P(8,6),P(5,6), END };
     static const uint8_t G_H[] = { P(0,0),P(0,12), BRK, P(8,0),P(8,12), BRK, P(0,6),P(8,6), END };
     static const uint8_t G_I[] = { P(2,0),P(6,0), BRK, P(4,0),P(4,12), BRK, P(2,12),P(6,12), END };
+    static const uint8_t G_K[] = { P(0,0),P(0,12), BRK, P(8,0),P(0,7), BRK, P(3,5),P(8,12), END };
     static const uint8_t G_L[] = { P(0,0),P(0,12),P(7,12), END };
     static const uint8_t G_M[] = { P(0,12),P(0,0),P(4,7),P(8,0),P(8,12), END };
     static const uint8_t G_N[] = { P(0,12),P(0,0),P(8,12),P(8,0), END };
@@ -319,6 +322,8 @@ static const uint8_t *g3h_glyph_strokes(char ch, float *out_adv)
     static const uint8_t G_S[] = { P(8,2),P(6,0),P(2,0),P(0,2),P(0,4),P(2,6),P(6,6),P(8,8),P(8,10),P(6,12),P(2,12),P(0,10), END };
     static const uint8_t G_T[] = { P(0,0),P(8,0), BRK, P(4,0),P(4,12), END };
     static const uint8_t G_U[] = { P(0,0),P(0,10),P(2,12),P(6,12),P(8,10),P(8,0), END };
+    static const uint8_t G_V[] = { P(0,0),P(4,12),P(8,0), END };
+    static const uint8_t G_W[] = { P(0,0),P(2,12),P(5,5),P(8,12),P(10,0), END };
     static const uint8_t G_X[] = { P(0,0),P(8,12), BRK, P(8,0),P(0,12), END };
     static const uint8_t G_d[] = { P(7,0),P(7,12), BRK, P(7,6),P(5,4),P(2,4),P(0,6),P(0,10),P(2,12),P(5,12),P(7,10), END };
     static const uint8_t G_m[] = { P(0,12),P(0,4), BRK, P(0,6),P(2,4),P(4,6),P(4,12), BRK, P(4,6),P(6,4),P(8,6),P(8,12), END };
@@ -355,6 +360,7 @@ static const uint8_t *g3h_glyph_strokes(char ch, float *out_adv)
     case 'G': return G_G;
     case 'H': return G_H;
     case 'I': *out_adv = 7.4f; return G_I;
+    case 'K': return G_K;
     case 'L': *out_adv = 9.4f; return G_L;
     case 'M': *out_adv = 11.4f; return G_M;
     case 'N': return G_N;
@@ -364,6 +370,8 @@ static const uint8_t *g3h_glyph_strokes(char ch, float *out_adv)
     case 'S': return G_S;
     case 'T': return G_T;
     case 'U': return G_U;
+    case 'V': return G_V;
+    case 'W': *out_adv = 12.6f; return G_W;
     case 'X': return G_X;
     case 'd': *out_adv = 9.8f; return G_d;
     case 'm': *out_adv = 11.2f; return G_m;
@@ -592,6 +600,18 @@ static uint32_t g3h_accent_rgb(int quality, int cvbs_ok, int combined)
     return combined ? 0x34f5a4u : 0x38e0ffu;
 }
 
+/* Separate from the MRC/AUTO reception tag: even with NO SIG show the engine's actual state. */
+static void g3h_draw_engine(uint32_t *buf, int w, int h, float cx, float cy, float k, float span, unsigned engine)
+{
+    if (!span) return;
+    const uint32_t col = engine == MRC_CEVA ? 0x34f5a4u : engine == MRC_CP ? 0x52baffu :
+                         engine == MRC_FALLBACK ? 0xffbe3bu : engine == MRC_ERROR ? 0xff5252u : 0xe2f0fau;
+    const char *label = mrc_label(engine);
+    const float tw = g3h_measure_text(label, 13.0f * k);
+    g3h_draw_rot_rrect(buf, w, h, cx, cy, (span * 0.5f - 4.0f) * k, 11.5f * k, 4.0f * k, 1.0f, 0.0f, 0x050a10u, 0.84f);
+    g3h_draw_text(buf, w, h, cx - tw * 0.5f, cy - 6.5f * k, label, 13.0f * k, 1.22f * k, col, 1.0f);
+}
+
 static void g3h_fmt_batt(int pct, char out[8])
 {
     if (pct < 0) { out[0] = '-'; out[1] = '-'; out[2] = '%'; out[3] = '\0'; return; }
@@ -658,6 +678,9 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
     }
     const uint32_t acc = g3h_accent_rgb(p->quality, p->cvbs_ok, used > 1), hi = 0xffffffu, lo = 0xe2f0fau;
     const char *mtag = used > 1 ? "MRC" : "AUTO";
+    /* Keep CP, CEVA, HOST and WAIT the same width so switching only repaints the badge. */
+    const char *label = mrc_label(p->engine);
+    const float badge = *label ? g3h_maxf(46.0f, g3h_measure_text(label, 13.0f)) + 20.0f : 0.0f;
     char db_s[16] = "NO SIG";
     if (p->cvbs_ok) g3h_fmt_db(p->sig_db, db_s);
     const int size = p->size >= 0 && p->size < G3H_SIZE_COUNT ? p->size : G3H_SIZE_MEDIUM;
@@ -672,7 +695,7 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         const float db_now = g3h_measure_text(db_s, 13.5f * k), db_min = g3h_measure_text("-88 dB", 13.5f * k);
         const float db_w = db_now > db_min ? db_now : db_min;
         const float ant_span = n ? (86.0f * (float)n + 16.0f) * k : 0.0f;
-        const float ch_x = 136.0f * k + ant_span;
+        const float ch_x = (136.0f + badge) * k + ant_span;
         const float sep3 = ch_x + ch_w + 10.0f * k + db_w + 14.0f * k;
         W = (int)(sep3 + 128.0f * k + 0.5f);
         H = (int)(56.0f * k + 0.5f);
@@ -681,11 +704,13 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
                            (float)H * 0.5f - 4.0f * k, 12.0f * k, 1.0f, 0.0f, 0x050a10u, 0.54f);
         g3h_draw_design4_goggles(fg, W, H, 16.0f * k, 4.0f * k, 48.0f * k, p->used, p->headband, acc, hi);
         g3h_draw_text(fg, W, H, 72.0f * k, 21.0f * k, mtag, 13.0f * k, 1.25f * k, acc, 0.96f);
-        g3h_draw_capsule(fg, W, H, 124.0f * k, 14.0f * k, 124.0f * k, 42.0f * k, 0.8f * k, hi, 0.22f);
+        g3h_draw_engine(fg, W, H, (119.0f + badge * 0.5f) * k, 28.0f * k, k, badge, p->engine);
+        const float sep1 = (124.0f + badge) * k;
+        g3h_draw_capsule(fg, W, H, sep1, 14.0f * k, sep1, 42.0f * k, 0.8f * k, hi, 0.22f);
         for (int i = 0; i < n; i++) {
             const int ant = rows[i];
             const int on = (p->used >> ant & 1u) != 0u;
-            const float ax = 136.0f * k + 86.0f * (float)i * k;
+            const float ax = (136.0f + badge) * k + 86.0f * (float)i * k;
             g3h_draw_text(fg, W, H, ax, 20.0f * k, g3h_ant_name(p, ant), 13.5f * k, 1.25f * k, on ? acc : hi, on ? 1.0f : 0.34f);
             g3h_draw_signal_bars(fg, W, H, ax + 34.0f * k, 34.0f * k, 7.5f * k, 4.0f * k, 15.0f * k,
                                  on && p->cvbs_ok ? p->bars[ant] : 0, acc, on ? 1.0f : 0.34f);
@@ -708,7 +733,9 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         memset(fg, 0, (size_t)W * (size_t)H * 4u);
         const float icon_w = 100.0f * k, mid = (float)W * 0.5f;
         g3h_draw_design4_goggles(fg, W, H, mid - icon_w * 0.5f, 10.0f * k, icon_w, p->used, p->headband, acc, hi);
-        g3h_draw_text(fg, W, H, mid - g3h_measure_text(mtag, 14.5f * k) * 0.5f, 110.0f * k, mtag, 14.5f * k, 1.30f * k, acc, 0.96f);
+        const float tag_w = g3h_measure_text(mtag, 14.5f * k);
+        g3h_draw_text(fg, W, H, mid - (tag_w + badge * k) * 0.5f, 110.0f * k, mtag, 14.5f * k, 1.30f * k, acc, 0.96f);
+        g3h_draw_engine(fg, W, H, mid + tag_w * 0.5f + 2.0f * k, 117.0f * k, k, badge, p->engine);
         for (int i = 0; i < n; i++) g3h_draw_ant(fg, W, H, p, rows[i], mid - 59.0f * k, (144.0f + 30.0f * (float)i) * k, k, acc);
         g3h_draw_text(fg, W, H, mid - g3h_measure_text(p->channel, 23.0f * k) * 0.5f, foot + 4.0f * k, p->channel, 23.0f * k, 1.95f * k, hi, 1.0f);
         g3h_draw_text(fg, W, H, mid - g3h_measure_text(db_s, 13.5f * k) * 0.5f, foot + 34.0f * k, db_s, 13.5f * k, 1.20f * k, lo, 0.90f);
@@ -720,7 +747,7 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
     } else {
         static const float SCALE[G3H_SIZE_COUNT] = { 0.82f, 1.00f, 1.18f, 1.32f };
         const float k = SCALE[size], col = 112.0f * k, x = 14.0f * k + col * (float)((n + 1) / 2);
-        W = (int)(x + 312.0f * k + 0.5f);
+        W = (int)(x + (312.0f + badge) * k + 0.5f);
         H = (int)(72.0f * k + 0.5f);
         memset(fg, 0, (size_t)W * (size_t)H * 4u);
         for (int i = 0; i < n; i++) g3h_draw_ant(fg, W, H, p, rows[i], 14.0f * k + col * (float)(i / 2), (14.0f + 28.0f * (float)(i % 2)) * k, k, acc);
@@ -730,8 +757,9 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         g3h_draw_poly(fg, W, H, pill, 4, 0x050a10u, 0.56f, acc, 0.55f, 0.65f * k);
         g3h_draw_text(fg, W, H, px + 4.5f * k, 20.5f * k, mtag, 11.5f * k, 1.05f * k, acc, 1.0f);
         g3h_draw_text(fg, W, H, x, 44.5f * k, db_s, 13.0f * k, 1.15f * k, lo, 0.90f);
-        g3h_draw_design4_goggles(fg, W, H, x + 122.0f * k, 6.0f * k, 66.0f * k, p->used, p->headband, acc, hi);
-        g3h_draw_battery(fg, W, H, x + 252.0f * k, 26.0f * k, k, p->batt_pct, p->batt_charging);
+        g3h_draw_engine(fg, W, H, x + (112.0f + badge * 0.5f) * k, 36.0f * k, k, badge, p->engine);
+        g3h_draw_design4_goggles(fg, W, H, x + (122.0f + badge) * k, 6.0f * k, 66.0f * k, p->used, p->headband, acc, hi);
+        g3h_draw_battery(fg, W, H, x + (252.0f + badge) * k, 26.0f * k, k, p->batt_pct, p->batt_charging);
         c->main_x = p->side == G3H_SIDE_LEFT ? 52 : 1868 - W;
         c->main_y = p->vpos == G3H_VPOS_TOP ? 40 : p->vpos == G3H_VPOS_MIDDLE ? (1080 - H) / 2 : 1044 - H;
     }

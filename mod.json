@@ -55,7 +55,8 @@
     "sets DJI's recorder to the camera's frame rate for each analog recording and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
     "changes one instruction in the memory of DJI's media service during an analog recording, so that it records every field (60 or 50 a second), and puts it back after",
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
-    "moves the panel's pixel clock by up to 250 millionths (Goggles N3: 0.13 %) through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
+    "on Goggles N3, optionally runs a receive-only CEVA worker in radio RAM for four-antenna combining",
+    "on Goggles 3, moves the panel's pixel clock by up to 250 millionths through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
     "keeps the goggles awake while analog is on",
     "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
@@ -78,7 +79,8 @@
         "playback.c",
         "record.c",
         "see_through.c",
-        "stock_ui.c"
+        "stock_ui.c",
+        "viewer_launcher.c"
       ]
     },
     "bins": {
@@ -150,6 +152,18 @@
       ],
       "live": true,
       "help": "All four antennas combined on the goggles, the best two, or the best one alone. Simulated: about 6 dB less noise with four equal antennas (3 dB with two), nothing lost when some are weak. With all four and CP offload, the Goggles 3's left and right one each come from the fold-out antenna or the one in the headband, whichever adds more. The picture starts again within a second."
+    },
+    "mrc_engine": {
+      "type": "enum",
+      "label": "DSP offload",
+      "when": { "antennas": "All four", "cp_offload": true },
+      "default": "CPU",
+      "options": [
+        "CPU",
+        "DSP (experimental)"
+      ],
+      "live": true,
+      "help": "Experimental on N3 with All four and CP offload on. DSP automatically falls back to CPU if needed. Changing the processor restarts the picture. Leave on CPU for flight. Goggles 3 ignores this setting."
     },
     "picture_shape": {
       "type": "enum",

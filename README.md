@@ -69,6 +69,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 |---|---|---|
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
 | `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
+| `mrc_engine` | CPU | On N3, `DSP (experimental)` enables experimental four-antenna combining at either bandwidth, with automatic CPU fallback. Requires CP offload. See [N3 limits](#goggles-n3) before using it. |
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The signal does not say which it is. The picture starts again a second or two after it changes. |
 | `click_filter` | Phase impulses | White and black dots of a weak signal. `Single samples`: a sample of frequency far outside both neighbours is replaced by their mean. `Phase impulses`: a sample of phase thrown off and back goes midway (about 2.5 dB better on recordings, see [FM-CLICKS.md](FM-CLICKS.md)). `Off`. A `1` or `0` saved before these choices counts as the default. Applies at once. |
 | `channel_filter` | on | All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. Applies at once. |
@@ -134,15 +135,29 @@ The measurements in the other chapters are the Goggles 3's.
 - **Radio.** Four antennas, none in the headband. DJI's firmware receives with two of them; words in its RAM turn on the others.
   Its search knows two slots and gives only one of them a bandwidth of its own, so another bandwidth takes a tune. What was
   measured on the way is in [N3-receiver-notes.md](N3-receiver-notes.md).
-- **Panel.** An LCD of 60 Hz whose timing is not ours to set. For NTSC its pixel clock runs 0.1 % slower, for PAL the panel goes to
-  DJI's own 50 Hz mode, and the clock follows the camera from there. A picture's end puts both back, the service does after one
-  that died, and the next picture after a service that did.
+- **DSP offload.** CPU is the default. With **All four** and **CP offload** on, **DSP offload** offers
+  **DSP (experimental)** at 10 or 20 MHz, with automatic CPU fallback. The choice is saved. Changing processors restarts the picture.
+  Earlier saved `CP` and `CEVA + CP fallback` values fall back to CPU after this rename; select DSP again to opt in.
+  The SDK shares settings across models. Goggles 3 ignores this choice and has no CEVA worker.
+- **Panel and USB.** N3 uses whole fields and reads the USB transfer directly. It keeps the stock panel clock
+  and does not map physical memory.
 - **Menu.** DJI's UI has no More menu on the N3. The tinkerglass console is the first row of the main menu (middle button), so where
   this file says More > tinkerglass, it is **tinkerglass** there.
 - **2.4 GHz.** DJI's module stays on: how to put it to sleep is not known here. Keep the goggles some metres from a 2.4 GHz
   transmitter's antenna and check the link before take-off.
 
-On one Goggles N3 with one NTSC transmitter (2026-12-19): in flight at 10 MHz (one stream of 23 minutes) and at 20 MHz (some
+**CEVA is experimental and for bench use only.** Keep the aircraft off and stop other radio software.
+Set **DSP offload** to **CPU** again before leaving the bench. The HUD follows the received blocks. A brief **CP** during CEVA viewing
+can mean a split block or too little time to submit work. **CP FALLBACK** means a failed job or startup.
+**HOST** means the goggles are combining the samples. **WAIT** means no recent engine report.
+**Recovery pending** means the service has yet to verify a return to stock. If it persists,
+stop and check O4 before using the radio again. **Power cycle required** means the service
+could not confirm worker shutdown or stock recovery. Power the goggles fully off and on
+before using analog again. Do not delete the ownership marker.
+See [how startup, fallback and verification work](tools/ceva/README.md).
+
+The following flight reports predate this change and do not qualify CEVA. On one Goggles N3 with one NTSC
+transmitter (2026-12-19): in flight at 10 MHz (one stream of 23 minutes) and at 20 MHz (some
 minutes), no restart of the radio, no sample lost; recordings, and going between O4 with an aircraft and analog. On a weak
 signal 10 MHz looked a little better to the pilot and 20 MHz had the better colours. Other pilots flew it on their own N3s, with PAL
 cameras too, and reported no problems (2026-12-20).
@@ -182,9 +197,9 @@ polls the ring's write pointer and combines each piece as soon as its last sampl
 the radio's other core only puts the header on and hands the buffer to the USB controller as it is, without the firmware's copy
 and without the empty packet that ends a transfer. So eight pieces run into one transfer of the goggles, which
 [view/radio.c](view/radio.c) does not wait for: it sees each piece's last word arrive in the transfer's memory. The kernel maps
-that memory uncached, so it is read through a second, cached mapping, found once at the start by signing the pages and looking for
-the signatures in the RAM the kernel does not call reserved ([view/ram_free.h](view/ram_free.h)); where `/dev/mem` refuses,
-through the slow one. The piece is cleaned in the thread that received it. The radio's core sleeps at
+that memory uncached. Goggles 3 can use a second, cached mapping found by signing the pages and looking for
+the signatures in available RAM ([view/ram_free.h](view/ram_free.h)). N3 uses the uncached mapping.
+The piece is cleaned in the thread that received it. The radio's core sleeps at
 nearly every tick of its clock, between two pieces: the radio's other tasks need that time, or it goes down. A piece waits
 under 0.04 ms for it (simulated).
 
@@ -226,7 +241,7 @@ demodulates, decodes line by line and scales every line as it comes in. It is sh
 A single-sample spike in the demodulated video, which is what a click of the receiver is, is replaced by the mean of its two
 neighbours (and only if it lies outside their range by more than 1.3 rad: edges are left as they are).
 
-**The panel.** The lines are written into the picture that is on the panel, 0.4 ms before it draws them (0.75 ms without the small
+**The Goggles 3 panel.** The lines are written into the picture that is on the panel, 0.4 ms before it draws them (0.75 ms without the small
 pieces: whole frames come late more often), instead of
 collecting a field first. For that the panel has to run exactly as fast as the camera: its timing is set once per picture,
 to the camera's field rate (NTSC 59.94 Hz, PAL 50 Hz) within 20 millionths, and from then on its pixel clock follows the
@@ -280,7 +295,7 @@ In the mod's data folder (`analog_dir` in [contract/device.json](https://github.
 | `analog.status` | service, picture | `state`, `link`, `video`, `noise`, `sync`, `lines` (% of lines whose sync came on time; from 50 there is a `link`, and after two seconds `video`, also where the transmitter measures as noisy), `signal_db`, `channel`, `freq_mhz`, `standard` |
 | `scan-results.txt` | search | `band ch freq nf level est_dbm hit` |
 | `radio-clock` | picture | how far the radio's clock is off the goggles', in ppm |
-| `radio` | service | the boot in which the radio is ours; without a running service the UI starts one to clean up |
+| `radio` | service | boot ID, prefixed with `dsp` during CEVA ownership or `blocked` after an unconfirmed shutdown |
 | `analog-enter`, `menu.cmd`, `analog-leave` | the preload | a press in Select Aircraft, on its way to the entry worker |
 | `service.lock`, `list.lock` | service; list, playback | one service; the picture pauses while the second one is held |
 | `flying` | the preload | there while an O4 aircraft is armed: the list and the service leave the radio alone |
@@ -333,10 +348,9 @@ ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that i
   are about to change are compared first. If one differs, it is left alone.
 - **The panel gets its timing back.** Analog changes its blanking only, for 59.94 or 50 Hz, with DJI's own calls, and goes back to
   the mode it found when the picture ends. A timing of one's own must not stay: DJI's player would bring the panel to a standstill after a
-  video. After a crash it stays until the picture begins and ends again, or a power cycle. The Goggles N3 get no timing of
-  ours, only DJI's 50 Hz mode for PAL; after a crash the service sets the 60 Hz mode again.
-- **The panel's clock gets its rate back.** While a picture is shown, the fraction of the PLL behind the panel's pixel clock
-  is written directly, by at most 250 millionths (on the Goggles N3 from 999 below DJI's rate, 21 in PAL): the kernel has no call for it and never changes it after boot. The DSI
+  video. After a crash it stays until the picture begins and ends again, or a power cycle. The N3 uses stock timing.
+- **The Goggles 3 panel clock gets its rate back.** While a picture is shown, the PLL fraction moves by up to
+  250 millionths. The kernel has no call for it and never changes it after boot. The DSI
   link's reference, the front camera's clock and the second display path come from the same PLL and move with it. It is
   written only where the device tree names the known PLL, marks its rate as one the kernel leaves alone, and its
   registers read as its own rate, or as what a run that was killed may have left of it. While it follows, it moves by

@@ -14,4 +14,8 @@
 int radio_load(const char *hook, const volatile int *stop);
 /* Restarts the radio as the goggles do it themselves; wait: until it is back. */
 int radio_stock(int wait);
+/* N3 recovery requires the ROM -> DJI agent -> loader -> running radio sequence.
+ * 0 verified, 1 interrupted after asking the agent to start, -1 failed.
+ * Retain ownership on either nonzero result. */
+int radio_stock_checked(const volatile int *stop);
 #endif

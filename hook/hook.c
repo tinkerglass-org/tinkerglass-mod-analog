@@ -26,6 +26,9 @@
 #include "../view/headband.h"
 #include "cp_mrc4.h"
 #include "cp_offload.h"
+#if TG_CP_LAYOUT == 2
+#include "../view/mrc_report.h"
+#endif
 #if TG_TUNE_LAYOUT == 2
 #include "n3_scan_slot.h"
 #endif
@@ -151,6 +154,8 @@ static uint8_t  g_stream_buf[65536] __attribute__((aligned(32)));     /* the CP 
 #else
 static uint8_t  g_stream_buf[65536];
 #endif
+_Static_assert(sizeof g_stream_buf == IQP_PACKED_BYTES, "packed frame buffer");
+_Static_assert(sizeof(struct iqp_frame_hdr) + IQP_FRAME_MAX == IQP_PACKED_BYTES, "phase frame capacity");
 static uint32_t g_usb_wide;
 /* test: the two-antenna frame on this task's own stack, when the firmware gave it one in DTCM (stores in a cycle,
  * nothing taken from the 8 KiB D-cache, the driver's copy 3.5 x cheaper from there) */
@@ -430,6 +435,15 @@ COLD static uint32_t tune_5g_sync(uint32_t nf, uint32_t *out_ms)
 #define PK_RING_MAX   (PK_RING_MS * PK_SUBFRAME)
 #define PK_RING_LEN   g_pk_len
 #define PK_OUT_CACHED TG_RING_OUT   /* frame buffer right after the ring, inside R13 (64 KiB) */
+
+#if PK_N3
+#include "n3_mrc_layout.h"
+_Static_assert(PK_RING_BASE == 0x732f0000u && PK_RING_MS == 6u && PK_SUBFRAME == 122880u &&
+               PK_RING_BASE + PK_RING_MAX == PK_OUT_CACHED, "N3 capture geometry");
+_Static_assert(PK_OUT_CACHED + IQP_PACKED_BYTES == N3_FRAME_END &&
+               IQP_SMALL_N == N3_PIECE && TG_RING_MPU_RASR == 0x130b8729u,
+               "N3 frame, cache window or CP geometry changed");
+#endif
 
 #define SCB_CCR       0xe000ed14u
 #define SCB_CCSIDR    0xe000ed80u
@@ -1192,24 +1206,15 @@ COLD static int cp_wait_job(uint32_t seq)
     return 1;
 }
 
-/* Decode the common arguments of the two packed commands */
-COLD static void pk_args(uint32_t *ant_mask, uint32_t *n, uint32_t flags, uint32_t *fmt, uint32_t *stride)
+/* Decode the packed request and return the complete transfer size. */
+COLD static uint32_t pk_args(uint32_t *ant_mask, uint32_t *n, uint32_t flags, uint32_t *fmt, uint32_t *stride)
 {
     if (*ant_mask == 0u) *ant_mask = 0x04u;
-    if (*n == 0u) *n = 32752u;
-    if (*n > IQP_FRAME_MAX) *n = IQP_FRAME_MAX;
-    {
-        *fmt = ((TG_ANTS_COUNT == 4) && (flags & IQP_F_FOUR) && *ant_mask == TG_ANTS_MASK) ? IQP_FMT_IQ8X4 :
-               ((flags & IQP_F_COMBINE) && *ant_mask == TG_ANTS_MASK) ? IQP_FMT_PH8X2 : IQP_FMT_PHASE8;
-        if (*fmt == IQP_FMT_IQ8X4 && *n > 3966u) *n = 3966u;
-        const uint32_t bpp = (*fmt == IQP_FMT_IQ8X4) ? 8u : *fmt == IQP_FMT_PH8X2 ? 2u : 1u;
-        const uint32_t pre = (*fmt == IQP_FMT_PH8X2) ? IQP_PH8X2_PRELUDE : 0u;
-        uint32_t total = (*n * bpp + pre + (uint32_t)sizeof(struct iqp_frame_hdr)) & ~1023u;
-        if (total < 1024u) total = 1024u;
-        *n = (total - pre - (uint32_t)sizeof(struct iqp_frame_hdr)) / bpp;
-    }
+    *fmt = ((TG_ANTS_COUNT == 4) && (flags & IQP_F_FOUR) && *ant_mask == TG_ANTS_MASK) ? IQP_FMT_IQ8X4 :
+           ((flags & IQP_F_COMBINE) && *ant_mask == TG_ANTS_MASK) ? IQP_FMT_PH8X2 : IQP_FMT_PHASE8;
     *stride = (flags >> 12) & 15u;
     if (*stride != 1u && *stride != 4u) *stride = 2u;
+    return iqp_packed_frame(*fmt, n);
 }
 
 COLD static uint32_t pk_ring_len(uint32_t flags)
@@ -1741,6 +1746,8 @@ COLD static void run_iq_stream_small(void *dev, uint32_t a0, uint32_t a1, uint32
 #if PK_N3
             ok = n3_clean(base, 0x0fu, flags, 1u);
             m->out = SM_OUT;
+            /* A legacy CP producer does not fill the two extension words. */
+            for (unsigned i = 0; i < CP_STREAM_SLOTS; ++i) m->p[i].rsv[0] = m->p[i].rsv[1] = 0;
 #endif
             for (uint32_t i = 0; i < CP_STREAM_SLOTS; i++) g_sm_pkt[i].w[15] = 0u;
             const uint32_t wr = REG32(base + 0x5cu) - PK_RING_BASE;
@@ -1823,7 +1830,11 @@ COLD static void run_iq_stream_small(void *dev, uint32_t a0, uint32_t a1, uint32
         ant[1] |= hb_word1(&g_hb.h, (int)g_hb.looked, (int)g_hb.side, (int)g_hb.used);
         ant[2] |= hb_word2(g_hb.gain);
         g_hb.looked = 0u;
-        *(volatile uint32_t *)(void *)(buf + IQP_SMALL_BYTES - 4u) = 0x5a010000u | (g_sm_seq++ & 0xffffu);
+        const uint32_t commit = 0x5a010000u | (g_sm_seq++ & 0xffffu);
+#if PK_N3
+        mrc_stamp_slot(buf + sizeof *fh, fh->seq, commit, k, p->rsv[0], p->rsv[1]);
+#endif
+        *(volatile uint32_t *)(void *)(buf + IQP_SMALL_BYTES - 4u) = commit;
         void *const pkt = PKT_INIT((void *)d, (void *)buf, IQP_SMALL_BYTES);
         d->w[5] = IQP_SMALL_BYTES; d->w[12] = (uint32_t)(uintptr_t)&sm_sent; d->w[15] = 1u;
         __asm__ volatile("dsb sy" ::: "memory");
@@ -1853,7 +1864,7 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t a0, uint32_t a1, uint3
     const uint32_t base = get_live_dump_base();
     uint32_t frames = a0 & 0xffffu, ant_mask = a1 & 0xffu;
     uint32_t fmt, stride;
-    pk_args(&ant_mask, &n, flags, &fmt, &stride);
+    const uint32_t frame_bytes = pk_args(&ant_mask, &n, flags, &fmt, &stride);
 #if PK_N3
     if (!g_usb_wide) g_usb_wide = usb_pool_widen_n3(dev);
 #endif
@@ -1861,8 +1872,6 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t a0, uint32_t a1, uint3
     uint32_t cached;
     uint8_t *const buf0 = pk_buffers(flags, &cached);
     const uint32_t need = n * 4u * stride;                          /* ring bytes per frame */
-    const uint32_t frame_bytes = (fmt == IQP_FMT_IQ8X4 ? n * 8u : fmt == IQP_FMT_PH8X2 ? n * 2u + IQP_PH8X2_PRELUDE : n) +
-                                 (uint32_t)sizeof(struct iqp_frame_hdr);
     uint8_t *const buf_base = (g_pk_fast && (flags & (IQP_F_COMBINE | IQP_F_FOUR)) && frame_bytes <= PK_FAST_LEN) ? g_pk_fast : buf0;
     const uint32_t buf_cached = (cached && buf_base == (uint8_t *)(uintptr_t)PK_OUT_CACHED) ? 1u : 0u;
 
@@ -2348,7 +2357,7 @@ COLD static void odji_sdr_task(void *arg)
         case CMD_W32_BATCH: {
             uint32_t pairs = req->a0;
             /* all that it announces, or nothing: the rest of the buffer is an older request's */
-            if (pairs > 64u || (uint32_t)n < sizeof(struct odji_req) + pairs * 8u) pairs = 0u;
+            if (pairs > 128u || (uint32_t)n < sizeof(struct odji_req) + pairs * 8u) pairs = 0u;
             const uint32_t *kv = (const uint32_t *)(g_rx_buf + sizeof(struct odji_req));
             uint32_t ok = 0u;
             for (uint32_t i = 0; i < pairs; i++) {
@@ -2357,6 +2366,8 @@ COLD static void odji_sdr_task(void *arg)
                 REG32(a) = kv[i * 2u + 1u];
                 ok++;
             }
+            /* publish before the reply: the L1C trampoline and boot words are read by other cores */
+            __asm__ volatile("dsb sy\n\tisb sy" ::: "memory");
             send_rsp(opened, CMD_W32_BATCH, ok, NULL, 0u);
             break;
         }

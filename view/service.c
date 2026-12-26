@@ -19,7 +19,9 @@
 #include "../gen/tg_analog_contract.h"
 #include "gfsk.h"
 #include "load.h"
+#include "mrs.h"
 #include "radio.h"
+#include "radio_owner.h"
 #include "scan.h"
 #include "settings.h"
 #include "trim.h"
@@ -42,7 +44,7 @@
 #define MAX_FAILS   4
 
 typedef enum { W_NOTHING, W_DIGITAL, W_VIEW, W_SCAN } what_t;
-typedef struct { what_t what; int mhz, common, live; uint64_t req_id; char name[8]; } want_t;
+typedef struct { what_t what; int mhz, common, live, mrc_start_fallback, mrc_ceva, mrc_wide; uint64_t req_id; char name[8]; } want_t;
 
 static struct { char cmd[300], status[300], scan[300], conf[300], radio[300], flying[300], lock[300], list[300]; } F;
 
@@ -134,17 +136,20 @@ static void log_cap(int fd, off_t max) {
 }
 
 static pid_t spawn(const char *self, const want_t *w) {
-    char mhz[16], req[24], exe[300];
+    char mhz[16], req[24], width[4], exe[300];
     const ssize_t k = readlink(self, exe, sizeof exe - 1);      /* by its real name, for ps */
     if (k > 0) { exe[k] = 0; self = exe; }
     snprintf(mhz, sizeof mhz, "%d", w->mhz);
     snprintf(req, sizeof req, "%llx", (unsigned long long)w->req_id);
-    const char *view[] = { self, "-f", mhz, "-s", F.status, "-n", w->name, NULL };
+    snprintf(width, sizeof width, "%d", w->mrc_wide ? 20 : 10);
+    const char *view[] = { self, "-f", mhz, "-s", F.status, "-n", w->name,
+                           w->mrc_start_fallback ? "-e" : w->mrc_ceva ? "-E" : NULL,
+                           w->mrc_ceva ? width : NULL, NULL };
     const char *scan[] = { self, "scan", w->live ? F.status : F.scan, w->common ? "common" : "all",
                            w->live ? "live" : NULL, w->live && w->req_id ? req : NULL, NULL };
     const pid_t us = getpid(), p = fork();
     if (p == 0) {
-        prctl(PR_SET_PDEATHSIG, SIGTERM);       /* a killed service takes the picture with it */
+        if (prctl(PR_SET_PDEATHSIG, SIGTERM)) _exit(127);       /* a killed service takes the picture with it */
         if (getppid() != us) _exit(127);        /* it was killed before that */
         execv(self, (char *const *)(w->what == W_VIEW ? view : scan));
         _exit(127);
@@ -173,22 +178,33 @@ static void panel_back(void) {
     clock_back();
 }
 
-/* A picture that ends like this has put the panel back itself */
-static int ended_well(int st) { return WIFEXITED(st) && (WEXITSTATUS(st) == 0 || WEXITSTATUS(st) == VIEW_RESTART); }
+enum worker { NO_WORKER, UNCONFIRMED, ARMED, LAUNCHED };
 
-static void finish(pid_t p) {
-    if (p <= 0) return;
+static int reselect(int st) { return WIFEXITED(st) && WEXITSTATUS(st) == VIEW_RESELECT; }
+
+/* A picture that ends like this has put the panel back itself */
+static int ended_well(int st) {
+    return WIFEXITED(st) && (WEXITSTATUS(st) == 0 || WEXITSTATUS(st) == VIEW_RESTART || reselect(st));
+}
+
+/* A requested clean exit can keep the hook across a retune. Report any
+ * abnormal exit, including a child already dead when its replacement came. */
+static int finish(pid_t p, enum worker *worker) {
+    if (p <= 0) return 0;
     kill(p, SIGTERM);
     for (int64_t end = mono_ms() + QUIT_MS; mono_ms() < end; usleep(10000)) {
         int st;
         if (waitpid(p, &st, WNOHANG) != p) continue;
-        if (!ended_well(st)) panel_back();      /* it died on its way out */
-        return;
+        if (reselect(st) && *worker == LAUNCHED) *worker = ARMED;
+        if (ended_well(st)) return 0;
+        panel_back();                          /* it died on its way out */
+        return -1;
     }
     say("pid %d does not stop; killing it", (int)p);
     kill(p, SIGKILL);
-    waitpid(p, NULL, 0);
+    while (waitpid(p, NULL, 0) < 0 && errno == EINTR) { }
     panel_back();
+    return -1;
 }
 
 static int64_t status_age(int64_t since) {      /* ms since the child wrote it, or since it started */
@@ -209,17 +225,6 @@ static void forget_mode(void) {
     close(lock);
 }
 
-static int same_boot(void) {
-    char a[64], b[64];
-    return get("/proc/sys/kernel/random/boot_id", a, sizeof a) > 0 && get(F.radio, b, sizeof b) > 0 && !strcmp(a, b);
-}
-
-static int ours(void) {                 /* before the radio is touched */
-    char a[64];
-    get("/proc/sys/kernel/random/boot_id", a, sizeof a);
-    return put(F.radio, a);
-}
-
 static int list_open(void) {
     const int fd = open(F.list, O_RDWR | O_CLOEXEC);
     if (fd < 0) return 0;
@@ -228,12 +233,63 @@ static int list_open(void) {
     return held;
 }
 
+/* Keep the ownership marker until stock has taken the radio back. A failed
+ * load or a dead service leaves ownership uncertain. Defer to entry.c when
+ * an aircraft could be using it. Return 1 for deferred, -1 for failure. */
+static int back_to_stock(int uncertain, const volatile int *stop) {
+    if (uncertain && !files_missing(F.flying)) {
+        say("the radio is put back once the aircraft is disarmed");
+        return 1;
+    }
+    if (radio_stock(!*stop) != 0) return -1;
+    if (unlink(F.radio) < 0 && errno != ENOENT) {
+        say("%s: %s", F.radio, strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+/* Only the original owner can prove STOP. A dead owner, an uncertain
+ * trigger or a missing acknowledgement requires a power cycle before
+ * any reuse, even after the stock agent has returned. Still restore O4.
+ * Return 1 for flight deferral, 2 for an orderly shutdown awaiting proof. */
+static int mrs_restore(enum worker worker, const volatile int *stop) {
+    if (!files_missing(F.flying)) return 1;
+    const enum radio_owner owner = radio_owner_read(F.radio);
+    int safe = owner == OWNER_RADIO && worker == NO_WORKER;
+    if (owner == OWNER_DSP && worker != UNCONFIRMED &&
+        (worker == NO_WORKER || mrs_shutdown(worker == ARMED))) {
+        if (worker != NO_WORKER) say("CEVA STOP acknowledged (%s)", worker == ARMED ? "startup" : "stream");
+        safe = radio_owner_write(F.radio, OWNER_RADIO) == 0;
+    }
+    if (!files_missing(F.flying)) return 1;
+    const int quick = *stop;
+    const int result = quick ? radio_stock(0) : radio_stock_checked(stop);
+    if (result < 0 || !safe) {
+        /* A recoverable marker makes the UI restart us on every exit.
+         * Do not keep resetting the radio after a failed stock check. */
+        say(!safe ? "CEVA STOP unconfirmed: power cycle before another analog session" :
+                    "stock recovery failed: power cycle before another analog session");
+        if (!quick && !*stop && radio_owner_write(F.radio, OWNER_BLOCKED) < 0)
+            say("could not record the block: keeping the existing marker");
+        return -1;
+    }
+    if (quick || result > 0 || *stop) return 2;
+    if (!files_missing(F.flying)) return 1;
+    if (radio_owner_read(F.radio) != OWNER_RADIO || unlink(F.radio) < 0) return -1;
+    say("stock radio verified");
+    return 0;
+}
+
 int service(const char *dir, const char *self, const char *hook, volatile int *stop) {
     want_t want = { .what = W_NOTHING }, now = want;
     pid_t child = 0;
+    int viewer = 0;                      /* actual child, even when a command replaces now */
     int fails = 0, rc = 0, paused = 0, taken, unfit = 0;         /* unfit: the last load failed */
     int hushed = 0;                     /* DJI's 2.4 GHz module was asked to be quiet, once */
     int live_had_list = 0, live_lost = 0;
+    int ceva_failed = 0, ceva_recover = 0, pending = 0;
+    enum worker worker = NO_WORKER;
     /* spent: since its load the radio streamed 20 MHz, or gave a search nothing. A 10 MHz stream then gets no samples
      * until the radio is loaded again. */
     int spent;
@@ -250,38 +306,82 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         if (lock >= 0) close(lock);
         return 0;
     }
-    taken = same_boot();                /* by a service that was killed: its child may still be there */
-    if (!taken) unlink(F.radio);
+    const enum radio_owner owner = radio_owner_read(F.radio);
+    if (owner == OWNER_UNKNOWN || owner == OWNER_BLOCKED ||
+        (owner == OWNER_DSP && TG_CP_LAYOUT != 2) ||
+        (owner == OWNER_PREVIOUS && unlink(F.radio) < 0)) {
+        say("radio ownership is unresolved: refusing to start");
+        take(&want);
+        state(owner == OWNER_BLOCKED ? "blocked" : "recovery");
+        close(lock);
+        return 1;
+    }
+    taken = owner == OWNER_RADIO || owner == OWNER_DSP;
+    int recover = TG_CP_LAYOUT == 2 && taken;
+    ceva_recover = recover;
+    if (owner == OWNER_DSP) worker = UNCONFIRMED;
     spent = taken;                      /* how a killed service's child streamed is not known */
 
     while (!*stop) {
         log_cap(STDERR_FILENO, TG_LIMIT_LOG_BYTES);
-        if (take(&want)) { fails = 0; say("asked for %s", want.what == W_VIEW ? want.name : want.what == W_SCAN ? (want.live ? "live spectrum" : "a search") : "digital"); now.what = W_NOTHING; }
+        if (take(&want)) { fails = 0; ceva_failed = 0; say("asked for %s", want.what == W_VIEW ? want.name : want.what == W_SCAN ? (want.live ? "live spectrum" : "a search") : "digital"); now.what = W_NOTHING; }
+        if (recover) {
+            /* A dead service or failed N3 viewer leaves the hook unsafe
+             * to reuse, including while paused or with a new command queued.
+             * Keep the lock and the retry count until stock is back. */
+            state("starting");
+            gfsk_back();
+            capture_full(0);
+            clock_back();
+            const int restored = ceva_recover ? mrs_restore(worker, stop) : back_to_stock(1, stop);
+            capture_full(0);
+            if (restored != 0) {
+                if (restored == 1 && (want.what == W_VIEW || want.what == W_SCAN)) forget_mode();
+                pending = restored == 2;
+                rc = restored < 0;
+                goto done;              /* never retry a failed restore in this service */
+            }
+            worker = NO_WORKER;
+            recover = taken = spent = hushed = paused = ceva_recover = 0;
+            continue;                   /* check stop, newer commands and flight before re-entry */
+        }
         if (want.what == W_DIGITAL || want.what == W_NOTHING) break;
 
-        if (want.what == W_VIEW && list_open()) {
-            if (child || !paused) { finish(child); child = 0; now.what = W_NOTHING; state("paused"); }
+        const int pause = want.what == W_VIEW && list_open();
+        if (child && (pause || now.what == W_NOTHING)) {
+            const int bad = finish(child, &worker) < 0;
+            child = 0;
+            now.what = W_NOTHING;
+            if (ceva_recover) { recover = 1; continue; }
+            if (TG_CP_LAYOUT == 2 && viewer && bad) { recover = 1; continue; }
+            if (*stop) break;
+        }
+        if (pause) {
+            if (!paused) state("paused");
             paused = 1;
             usleep(POLL_MS * 1000);
             continue;
         }
         paused = 0;
         if (now.what == W_NOTHING) {
-            finish(child);
-            child = 0;
             state("starting");
             const int stock = !taken;
             /* the last gate, whoever asked; after a failed load too, which may have left DJI's service running */
-            if ((stock || unfit) && access(F.flying, F_OK) == 0) {
+            if ((stock || unfit) && !files_missing(F.flying)) {
                 say("an O4 aircraft is armed: the radio stays with it");
                 forget_mode();
                 break;
             }
-            if (ours() < 0) { say("%s: %s", F.radio, strerror(errno)); rc = 1; break; }
+            if (radio_owner_write(F.radio, OWNER_RADIO) < 0) { say("%s: %s", F.radio, strerror(errno)); rc = 1; break; }
             taken = 1;
             analog_settings_t set;
             settings_read(SERVICE_SETTINGS, &set);
+            if (!set.ceva_mrc) ceva_failed = 0;
             const int wide = want.what == W_VIEW && set.wide;   /* a search is always 10 MHz (radio.h) */
+            const int ceva = want.what == W_VIEW && settings_ceva(&set) && !ceva_failed;
+            /* A new CEVA job needs a fresh radio and must never reuse pages
+             * left by a previous viewer or scan. */
+            if (ceva && !stock) { recover = 1; continue; }
             if (stock || unfit || fails >= 2 || !radio_hooked() || (spent && !wide)) {
                 say(spent && !wide ? "loading the radio again for 10 MHz" : "loading the radio");
                 if ((unfit = radio_load(hook, stop) < 0)) {
@@ -291,8 +391,43 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
                 }
                 spent = 0;
             }
+            /* Loading can take several seconds. Revalidate either direction,
+             * including transitions into or out of an explicit CP fallback. */
+            analog_settings_t after;
+            if (want.what == W_VIEW && TG_CP_LAYOUT == 2) {
+                settings_read(SERVICE_SETTINGS, &after);
+                if (after.wide != set.wide || settings_ceva(&after) != settings_ceva(&set) ||
+                    after.ceva_mrc != set.ceva_mrc || *stop || !files_missing(F.cmd) || list_open()) {
+                    recover = 1; continue;
+                }
+            }
+            if (ceva) {
+                ceva_recover = 1; /* includes partial preparation */
+                if (*stop || !files_missing(F.cmd) || list_open() || !files_missing(F.flying)) {
+                    recover = 1; continue;
+                }
+                if (radio_owner_write(F.radio, OWNER_DSP) < 0) { rc = 1; break; }
+                const int result = mrs_prepare(wide, stop);
+                worker = result == MRS_READY ? ARMED : result == MRS_INACTIVE ? NO_WORKER : UNCONFIRMED;
+                if (result != MRS_READY) {
+                    say("CEVA startup failed: restoring stock");
+                    ceva_failed = 1;
+                    recover = 1;
+                    continue;
+                }
+                settings_read(SERVICE_SETTINGS, &after);
+                if (*stop || !files_missing(F.flying) || !settings_ceva(&after) || after.wide != set.wide ||
+                    !files_missing(F.cmd) || list_open()) {
+                    recover = 1; continue;
+                }
+            }
+            want.mrc_start_fallback = want.what == W_VIEW && ceva_failed && settings_ceva(&set);
+            want.mrc_ceva = ceva;
+            want.mrc_wide = wide;
             if (want.what == W_SCAN) state("searching");
             if ((child = spawn(self, &want)) < 0) { child = 0; rc = 1; break; }
+            if (ceva) worker = LAUNCHED;
+            viewer = want.what == W_VIEW;
             spent |= wide;
             now = want;
             live_had_list = want.what == W_SCAN && want.live && list_open();
@@ -306,16 +441,22 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         int st;
         if (child && waitpid(child, &st, WNOHANG) == child) {
             child = 0;
+            if (ceva_recover) {
+                if (reselect(st)) worker = ARMED;
+                else if (!WIFEXITED(st) || WEXITSTATUS(st) != VIEW_RESTART) ceva_failed = 1;
+                recover = 1;
+            }
             if (now.what == W_VIEW && !ended_well(st)) panel_back();    /* it died */
             if (now.what == W_SCAN && WIFEXITED(st) && WEXITSTATUS(st) == 0) state("searched");     /* and wait for the choice */
             else if (now.what == W_SCAN && now.live && WIFEXITED(st) && WEXITSTATUS(st) == SCAN_NO_IPC) {
                 /* Spectrum snapshot IPC failure is not a radio fault; keep saved analog mode intact. */
                 say("live spectrum output unavailable");
                 put(F.status, "state=searched\nlive_error=1\nlink=0\n");
-            } else if (now.what == W_VIEW && WIFEXITED(st) && WEXITSTATUS(st) == VIEW_RESTART) {
+            } else if (now.what == W_VIEW && (reselect(st) || (WIFEXITED(st) && WEXITSTATUS(st) == VIEW_RESTART))) {
                 say("a setting changed: the picture starts again");
                 now.what = W_NOTHING;
             } else {
+                if (TG_CP_LAYOUT == 2 && viewer) recover = 1;
                 if (mono_ms() - since > STEADY_MS) fails = 0;
                 fails++;
                 if (now.what == W_SCAN && WIFEXITED(st) && WEXITSTATUS(st) == SCAN_DEAF) spent = 1;
@@ -328,7 +469,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             if (!list_open()) {
                 if (++live_lost >= 2) {
                     say("live spectrum requester gone: stopping sweep");
-                    finish(child);
+                    finish(child, &worker);
                     child = 0;
                     state("searched");
                 }
@@ -343,17 +484,19 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     }
     if (taken) gfsk_back();             /* first: it takes no time, and tgd may not leave us any */
     if (capture_full(0) == CAPTURE_CHANGED) say("DJI's screen capture is as it was");      /* the UI ended while recording */
-    finish(child);
+    if (finish(child, &worker) < 0 && TG_CP_LAYOUT == 2 && viewer) recover = 1;
     if (taken) clock_back();            /* digital gets the panel's clock as it was, whatever became of the picture */
-    if (taken && unfit && access(F.flying, F_OK) == 0) say("the radio is put back once the aircraft is disarmed");    /* entry.c sees to it */
-    else if (taken) {
+    if (taken) {
         say(rc ? "giving up, back to digital" : "back to digital");
-        if (radio_stock(!*stop) == 0) unlink(F.radio);
-        else rc = 1;
+        const int restored = ceva_recover ? mrs_restore(worker, stop) : back_to_stock(unfit || recover, stop);
+        pending = restored == 2;
+        if (restored < 0) rc = 1;
     }
     capture_full(0);                    /* again: until here the UI could start another, and the first may have failed */
-    if (rc) forget_mode();
-    state(rc ? "failed" : "digital");
+done:
+    if (rc && !(ceva_recover && *stop)) forget_mode();
+    state(rc && radio_owner_read(F.radio) == OWNER_BLOCKED ? "blocked" :
+          rc ? "failed" : pending ? "recovery" : "digital");
     close(lock);
     return rc;
 }

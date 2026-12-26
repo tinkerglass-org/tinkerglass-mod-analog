@@ -20,9 +20,21 @@ typedef struct {
     int flywheel;       /* line and field flywheel (fm_cvbs_demod's flywheel) */
     int hold_lost;      /* lines with nothing of the picture left show the frame before's (field_calm) */
     int cp_offload;     /* four antennas: run MRC on Sparrow2 CP core (IQP_F_CP_OFFLOAD) */
+    int ceva_mrc;       /* N3: opt in to CEVA with CP fallback */
     /* the reception HUD (hud.c), g3_analog_hud.h's G3H_* values */
     int hud_side, hud_vpos, hud_size;
 } analog_settings_t;
+
+static inline int settings_ceva(const analog_settings_t *s) {
+    return s->ceva_mrc && s->combine == 2 && s->cp_offload;
+}
+
+/* The supervised viewer takes a second snapshot after exec. An explicit
+ * startup fallback is the only reason to launch CP with CEVA selected. */
+static inline int settings_engine_matches(const analog_settings_t *s, int width, int fallback) {
+    if (!settings_ceva(s)) return !width && !fallback;
+    return fallback ? !width : width == (s->wide ? 20 : 10);
+}
 
 /* Defaults for what the file does not say, or when there is no file */
 void settings_read(const char *path, analog_settings_t *s);

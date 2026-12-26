@@ -12,7 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#ifdef __ANDROID__
 #include <sys/system_properties.h>
+#endif
 #include <termios.h>
 #include <unistd.h>
 #include "radio.h"
@@ -254,7 +256,7 @@ static int agent(int on, int ms) {
     if (__system_property_set(AGENT, on ? "1" : "0") != 0) return fail("the stock service cannot be %s", on ? "started" : "stopped");
     for (int t = 0;; t += 50) {
         if (__system_property_get(AGENT_SVC, v) > 0 && !strcmp(v, on ? "running" : "stopped")) return 0;
-        if (t >= ms) return -1;
+        if (t >= ms || stopped()) return -1;
         usleep(50000);
     }
 }
@@ -280,7 +282,7 @@ static int reset(int ms) {
     close(fd);
     /* the kernel notices a little later; until then the old device is still listed */
     char path[64];
-    for (int i = 0; i < ms / 20 && usb_find(0x2ca3, 0x1020, path); i++) usleep(20000);
+    for (int i = 0; i < ms / 20 && !stopped() && usb_find(0x2ca3, 0x1020, path); i++) usleep(20000);
     return ok ? 0 : -1;
 }
 
@@ -451,17 +453,59 @@ out:
 
 /* Without wait tgd is stopping us: of its 3 s the picture may have taken one, and the stock service must be asked to
  * start before they are over. */
-int radio_stock(int wait) {
-    g_stop = NULL;
-    if (agent(0, wait ? AGENT_MS : 500) < 0) fail("the stock service does not stop, resetting all the same");
+static int restore_stock(int wait, const volatile int *verify) {
+    g_stop = verify;
+    const int stopped_agent = agent(0, wait ? AGENT_MS : 500) == 0;
+    if (!stopped_agent) fail("the stock service does not stop, resetting all the same");
     /* Never beside a hooked radio: it would write the blank pairing over the current type's */
     if (reset(wait ? 2000 : 300) < 0) return -1;
+    /* On recovery, observe the boot ROM with the agent stopped, then
+     * let DJI alone supply the firmware. Do not claim the download interface.
+     * A missing observation must never prevent restarting DJI's agent. */
+    char path[64];
+    int rom = 0, loader = 0;
+    if (verify && stopped_agent) {
+        for (int i = 0; i < 160 && !stopped(); ++i) {
+            if (usb_find(0x2ca3, 0x0040, path) && !usb_find(0x2ca3, 0x1020, path) &&
+                !usb_find(0x18d1, 0xd00d, path)) {
+                rom = 1;
+                break;
+            }
+            usleep(50000);
+        }
+    }
     if (agent(1, wait ? AGENT_MS : 500) < 0) return fail("the stock service does not start");
     if (!wait) return 0;
+    if (stopped()) return 1;
+    /* Only DJI's agent downloads code on this path. Observe its loader
+     * between the ROM and the runtime. Never open its download interface. */
+    if (verify && rom) {
+        for (int i = 0; i < 400 && !stopped(); ++i) {
+            if (usb_find(0x2ca3, 0x1020, path)) break;
+            if (usb_find(0x18d1, 0xd00d, path) && !usb_find(0x2ca3, 0x0040, path)) {
+                loader = 1;
+                break;
+            }
+            usleep(20000);
+        }
+    }
+    if (stopped()) return 1;
     int fd = usb_wait(0x2ca3, 0x1020, 20000);
-    if (fd < 0) return fail("it did not come back");
+    if (fd < 0) return stopped() ? 1 : fail("it did not come back");
+    char v[PROP_VALUE_MAX];
+    const int ok = !verify || (loader && !usb_find(0x18d1, 0xd00d, path) &&
+                     !usb_find(0x2ca3, 0x0040, path) && radio_interface_ready(fd) &&
+                     __system_property_get(AGENT_SVC, v) > 0 && !strcmp(v, "running"));
     close(fd);
-    return 0;
+    if (stopped()) return 1;
+    return ok ? 0 : fail("stock boot unverified (agent stopped=%d ROM=%d loader=%d)",
+                         stopped_agent, rom, loader);
+}
+
+int radio_stock(int wait) { return restore_stock(wait, NULL); }
+int radio_stock_checked(const volatile int *stop) {
+    if (!stop) return -1;
+    return restore_stock(1, stop);
 }
 
 int radio_load(const char *path, const volatile int *stop) {

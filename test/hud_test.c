@@ -172,12 +172,35 @@ int main(void) {
         CHECK(hud_lines(&first, 0) == 0 && hud_lines(&first, (uint64_t)255 << 32 | 262) == 97);
     }
 
-    /* every size, side (Left / Right / Center), and vertical position (Bottom / Middle / Top): on screen, inside the buffers */
-    for (int beside = 0; beside < 2; beside++) for (int four = 0; four < 2; four++)
+    /* A backend change is visible on its own, even while waiting for video. Every letter must have strokes. */
+    static const struct { unsigned engine; const char *label; uint32_t ink; } badges[] = {
+        { MRC_WAIT, "WAIT", 0xffe2f0fau }, { MRC_CP, "CP", 0xff52baffu }, { MRC_CEVA, "CEVA", 0xff34f5a4u },
+        { MRC_ERROR, "DSP ERROR", 0xffff5252u }, { MRC_FALLBACK, "CP FALLBACK", 0xffffbe3bu }, { MRC_HOST, "HOST", 0xffe2f0fau }
+    };
+    CHECK(!*mrc_label(MRC_NONE));
+    in = (hud_in_t){ .ants = 15, .four = 1, .channel = "R8", .batt_pct = 80 };
+    for (size_t i = 0; i < sizeof badges / sizeof *badges; i++) {
+        in.engine = badges[i].engine;
+        const char *label = mrc_label(in.engine);
+        CHECK(!strcmp(label, badges[i].label));
+        float adv;
+        for (; *label; label++) CHECK(*label == ' ' || g3h_glyph_strokes(*label, &adv));
+        hud_params(&in, &d, &shown, &p);
+        g3h_update_cache(&cache, &p);
+        CHECK(!p.cvbs_ok && cache.last_main.engine == in.engine);
+        int pixels = 0;    /* skip the icon and MRC tag: they can also be red */
+        for (int y = 0; y < cache.main_h; y++) for (int x = 120; x < cache.main_w; x++)
+            pixels += cache.main_px[y * cache.main_w + x] == badges[i].ink;
+        CHECK(pixels > 20);
+    }
+
+    /* Every size, side and vertical position, with and without the longest label. */
+    for (int fallback = 0; fallback < 2; fallback++) for (int beside = 0; beside < 2; beside++) for (int four = 0; four < 2; four++)
         for (int size = 0; size < G3H_SIZE_COUNT; size++) for (int side = G3H_SIDE_LEFT; side <= G3H_SIDE_CENTER; side++)
             for (int vpos = G3H_VPOS_BOTTOM; vpos <= G3H_VPOS_TOP; vpos++) {
                 in = (hud_in_t){ .ants = four ? 15 : ANTS(4), .four = four, .power = { 1, 1, 1, 1 }, .bars_beside = beside,
-                                 .video = 1, .sync = 95, .signal_db = -40, .channel = "R8", .batt_pct = 87, .batt_charging = vpos == G3H_VPOS_TOP };
+                                 .video = 1, .sync = 95, .signal_db = -40, .channel = "R8", .batt_pct = 87, .batt_charging = vpos == G3H_VPOS_TOP,
+                                 .engine = fallback ? MRC_FALLBACK : MRC_NONE };
                 d.hud_side = side; d.hud_vpos = vpos; d.hud_size = size;
                 hud_params(&in, &d, &shown, &p);
                 g3h_update_cache(&cache, &p);
@@ -259,6 +282,19 @@ int main(void) {
     char tmp[300];
     snprintf(tmp, sizeof tmp, "%s.new", out.path);
     CHECK(access(tmp, F_OK) != 0);
+
+    /* The live badge alone changes. Switching CP to CEVA keeps the same file and redraws only the badge. */
+    in.engine = MRC_CP; hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p);
+    CHECK(hud_publish(&out, &cache) == 1);
+    const ino_t cp = inode(out.path);
+    in.engine = MRC_CEVA; hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p);
+    CHECK(hud_publish(&out, &cache) == 1 && inode(out.path) == cp && out.map->dx1 - out.map->dx0 < 80);
+    CHECK(hud_publish(&out, &cache) == 0);
+    /* Force a replacement failure: never leave a stale CEVA badge after a fallback. */
+    CHECK(mkdir(tmp, 0700) == 0);
+    in.engine = MRC_FALLBACK; hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p);
+    CHECK(hud_publish(&out, &cache) == -1 && !out.map && access(out.path, F_OK) != 0);
+    CHECK(rmdir(tmp) == 0 && hud_publish(&out, &cache) == 1);
 
     d.hud_side = G3H_SIDE_OFF; hud_params(&in, &d, &shown, &p);
     g3h_update_cache(&cache, &p);

@@ -16,6 +16,8 @@
 
 #define TG_ANALOG_TEST 1
 #include "../entry.c"
+int viewer_prepare(const char *files) { return files != NULL; }
+void viewer_launch(char *hook, char *const env[]) { (void)hook; (void)env; abort(); }
 #include "../movtime.c"
 #include "../record.c"
 #include "../playback.c"
@@ -734,6 +736,15 @@ int main(void)
     CHECK(strstr(home, "value=Stopping\xe2\x80\xa6\n"), "the service on its way out");
     test_home(home, sizeof home, tuned, "", 0, 0, 0, 1);
     CHECK(strstr(home, "tone=red\nvalue=Failed\ndetail=Back to O4\n"), "the service gave up");
+
+    if (TG_CP_LAYOUT == 2) {
+        test_home(home, sizeof home, tuned, "state=blocked\n", 0, 0, 0, 1);
+        CHECK(strstr(home, "tone=red\nvalue=Power cycle required\ndetail=Radio recovery unconfirmed\n"),
+              "unverified stock or missing STOP takes precedence over a generic failure");
+        test_home(home, sizeof home, tuned, "state=recovery\n", 0, 0, 0, 1);
+        CHECK(strstr(home, "tone=amber\nvalue=Recovery pending\ndetail=Check O4 radio\n"),
+              "pending recovery must not advertise a return to O4");
+    }
 
     if (fails) { printf("%d FAILURE(S)\n", fails); return 1; }
     printf("entry_test: OK (freshness + armed + the entry table + tune)\n");

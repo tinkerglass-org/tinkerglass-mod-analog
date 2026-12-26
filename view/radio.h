@@ -6,6 +6,7 @@
 #define ANALOG_RADIO_H
 #include <stdint.h>
 #include "iq_pack.h"
+#include "mrc_report.h"
 #include "../gen/tg_analog_contract.h"
 
 #define RADIO_RATE      15360000u
@@ -25,6 +26,7 @@ typedef struct {
     int gain;                           /* theirs, in dB */
     uint32_t pos, run;                  /* the first sample's place in the stream, lost ones counted; a stream begun again is another run */
     int led;                            /* 1: the radio follows the level itself (IQP_F_FAST_GAIN) and `gain` is what it chose */
+    mrc_report_t mrc;                   /* decoded before releasing the transfer, never inferred from settings */
     const uint8_t *body;                /* what follows the header: in `u`, or where the radio's transfer put it (radio_direct) */
     union { struct iqp_frame_hdr h; uint8_t bytes[RADIO_FRAME_MAX]; } u;
 } radio_frame_t;
@@ -37,15 +39,20 @@ typedef struct {
     double lat_us; uint32_t lat_n; float lat_least;    /* the radio's own delay, ring to USB (iqp_stats.lat): sum, frames, least */
     uint32_t cp_most, align, gain_again;        /* the Goggles N3's hook (struct iqp_stats) */
     uint32_t pauses, gains, silent_ms;
+#if TG_CP_LAYOUT == 2
+    uint32_t engines[MRC_WAIT+1];
+#endif
 } radio_stats_t;
 
 int  radio_open(void);                  /* 0, or -1: no radio, or no hook in it */
+int  radio_interface_ready(int fd);         /* only after a verified stock boot sequence */
 int  radio_hooked(void);                /* only looks */
 int  radio_park(int wait_ms, const volatile int *stop);     /* just after its start: its search away from O4's channels */
 int  radio_ready(void);                 /* the hook, and the firmware's tables are filled in */
 int  radio_tune(int mhz);               /* only while not streaming */
 #define RADIO_ALL       TG_ANTS_MASK    /* the platform's receivers; with meter support the hook sends the best one / pair */
 int  radio_start(int antennas, uint32_t flags);     /* RADIO_ALL, or 1, 2, 4 or 8 for one of them */
+void radio_no_restart(void);                        /* a failed CEVA stream requires full recovery */
 /* Receive gain in dB on the radio's own scale. While streaming a change costs no samples (a few lines); at 20 MHz about
  * one in 500-1000 stalls the radio, which then restarts (radio.c) */
 #define RADIO_GAIN_MIN  (-40)
@@ -75,4 +82,11 @@ void radio_stats(radio_stats_t *s);
 void radio_stop(void);                  /* stream off, the O4 search runs again */
 void radio_close(void);                 /* stop, and the stock channels back */
 uint64_t now_us(void);
+
+/* N3 CEVA startup: bounded memory access over the injected receive hook (interface 10).
+ * Every call observes *stop and the absolute CLOCK_MONOTONIC deadline (ms); 0 on success. */
+int  radio_ram_open(void);             /* attach to the hook; -1 if it does not answer */
+void radio_ram_close(void);
+int  radio_ram_read(uint32_t addr, void *buf, uint32_t len, int64_t deadline_ms, const volatile int *stop);
+int  radio_ram_write_words(const uint32_t *pairs, uint32_t count, int64_t deadline_ms, const volatile int *stop);
 #endif

@@ -26,14 +26,23 @@
 #define DWT_CYCCNT    0xe0001004u
 #define DWT_LAR       0xe0001fb0u
 
+#if TG_CP_LAYOUT == 2
+#include "mrc_piece.h"
+static mrc4_session_t g_mrc __attribute__((aligned(32)));
+#define mrc_reset mrc4_start
+#else
 static cp_mrc4_t g_mrc __attribute__((aligned(32)));
 #define mrc_reset cp_mrc4_reset
+#endif
 
 /* Clean+invalidate entire 8 KiB L1D (64 sets x 4 ways = 256 ops vs 4088 line invalidates) */
 static __attribute__((noinline, minsize)) void cp_dcache_flush_all(void)
 {
     __asm__ volatile("dsb sy" ::: "memory");
     for (uint32_t w = 0u; w < 4u; w++)
+#if TG_CP_LAYOUT == 2 && defined(__clang__)
+#pragma clang loop unroll_count(8)
+#endif
         for (uint32_t s = 0u; s < 64u; s++)
             REG32(SCB_DCCISW) = (w << 30) | (s << 5);
     __asm__ volatile("dsb sy\n\tisb sy" ::: "memory");
@@ -73,6 +82,10 @@ static __attribute__((noinline, minsize)) void cp_init_mpu_dwt(void)
     REG32(DWT_CTRL)      |= 1u;
 }
 
+#if TG_CP_LAYOUT == 2
+#include "mrs_cp.h"
+#endif
+
 static __attribute__((noinline)) void cp_stream(void)
 {
     cp_stream_t *const m = (cp_stream_t *)(uintptr_t)CP_STREAM_ADDR;
@@ -80,6 +93,15 @@ static __attribute__((noinline)) void cp_stream(void)
     const uint32_t stride = (m->flags & CP_FLG_STRIDE4) ? 4u : 2u, step = 4u * stride, need = IQP_SMALL_N * step;
 #if TG_CP_LAYOUT == 2
     const uint32_t out = m->out;
+    const int live = MI->arm == (stride == 4 ? MRS_ARM_WIDE : MRS_ID) && dc == (stride == 4 ? 3u : 2u) &&
+                     base == MRS_RING && len >= 122880u && len <= MRS_CAPACITY &&
+                     !(len % 122880u) && m->off < len && !(m->off & 63u);
+    MI->arm = 0; /* never carry a qualification across a stream reset */
+    if (live) {
+        MI->seq = 1; /* generation KAT */
+        mrc4_select(&g_mrc, mrs_combine, 0);
+        g_mrc.stride = stride;
+    }
     /* R11: the 64 KiB of registers with the ring's write pointer, as a device. Not known to be open to this core in the stock map,
      * unlike on the Goggles 3; nothing else uses the region (OpenN3Display puts RAM there) */
     REG32(MPU_RNR)  = 11u;
@@ -91,8 +113,23 @@ static __attribute__((noinline)) void cp_stream(void)
 #endif
     uint32_t off = m->off, k = 0u, lost = 0u, up = 0u, pos = 0u, fresh = 0u, at = off, have = 0u;
     for (;;) {
+#if TG_CP_LAYOUT == 2
+        g_mrc.pre = 0;
+#endif
         for (;;) {
-            if (m->stop) return;
+            if (m->stop) {
+#if TG_CP_LAYOUT == 2
+                if (live) {
+                    cp_mpu_r10_set(1);
+                    mrs_start = REG32(DWT_CYCCNT);
+                    if (mrs_can_stop()) MI->stopped = !mrs_command(2, 0, 0);
+                    cp_mpu_r10_set(0);
+                    cp_dcache_flush_all();
+                }
+                g_mrc.combine = 0;
+#endif
+                return;
+            }
             const uint32_t wr = REG32(ptr) - base;
             if (wr >= len) continue;
             /* added up, not the distance in the ring: that starts again every 3 ms, and while no slot is free more can go by */
@@ -100,6 +137,21 @@ static __attribute__((noinline)) void cp_stream(void)
             at = wr;
             /* a cache line more than needed: the one being written is not read */
             if (have >= need + 64u && k - m->freed < CP_STREAM_SLOTS) break;
+#if TG_CP_LAYOUT == 2
+            /* Estimate on completed lines during capture. No input copy and
+             * no publication until the entire piece plus a guard is ready. */
+            if (live && g_mrc.combine && !g_mrc.pre && have >= MRS_PREFIX_SAMPLES*step+64 &&
+                have < need && len-off >= need) {
+                cp_mpu_r10_set(1);
+                for (unsigned j=0; j<4; j++) mrs_acc.p[j] = mrs_acc.cr[j] = mrs_acc.ci[j] = 0;
+                mrs_acc.n = 0;
+                mrs_acc.ref = g_mrc.cp.ref;
+                cp_accumulate(&mrs_acc, (const uint32_t *)(base+off), MRS_PREFIX_SAMPLES, stride);
+                g_mrc.pre = &mrs_acc;
+                cp_dcache_flush_all();
+                cp_mpu_r10_set(0);
+            }
+#endif
         }
         if (have > len / 4u * 3u) {
             const uint32_t skip = (have - len / 4u) / need;
@@ -110,7 +162,7 @@ static __attribute__((noinline)) void cp_stream(void)
         }
         const uint32_t t0 = REG32(DWT_CYCCNT), s = k % CP_STREAM_SLOTS;
         uint8_t *const dst = (uint8_t *)(uintptr_t)(out + s * IQP_SMALL_BYTES + sizeof(struct iqp_frame_hdr) + IQP_IQ8_MRC4_PRELUDE);
-        uint32_t full = 0u, looked = 0u, full2 = 0u, looked2 = 0u, one = (len - off) / step;
+        uint32_t one = (len - off) / step;
         if (one > IQP_SMALL_N) one = IQP_SMALL_N;
         pos += lost;
         const uint32_t changes = m->fresh;
@@ -120,6 +172,21 @@ static __attribute__((noinline)) void cp_stream(void)
         if (!mark.fresh) fresh = changes;
         pos += IQP_SMALL_N;
         cp_mpu_r10_set(1);
+#if TG_CP_LAYOUT == 2
+        /* The producer and AP use the same slot until made is published.
+         * The service can arm exactly one stream after the generation KAT. */
+        mrs_start = t0;
+        cp_piece_t *const p = &m->p[s];
+        int rc = mrc4_process(&g_mrc, (const uint32_t *)(uintptr_t)(base + off), one,
+                              (const uint32_t *)(uintptr_t)base, stride, dc, up, how, dst, p, k);
+        cp_mpu_r10_set(0);
+        cp_dcache_flush_all();
+        if (rc < 0) return;
+        if (live && rc) MI->fault = rc;
+        const uint32_t pk = p->peak;
+        p->lost = lost;
+#else
+        uint32_t full = 0u, looked = 0u, full2 = 0u, looked2 = 0u;
         /* a few samples say too little for weights of their own */
         g_mrc.how = one < 512u ? CP_W_KEEP : how;
         uint32_t pk = cp_mrc4_run(&g_mrc, (const uint32_t *)(uintptr_t)(base + off), one, stride, dc, up, FG_TOP >> 4, dst, &full, &looked);
@@ -135,6 +202,7 @@ static __attribute__((noinline)) void cp_stream(void)
         cp_piece_t *const p = &m->p[s];
         p->peak = pk; p->full = full + full2; p->looked = looked + looked2; p->up = up; p->lost = lost; p->how = how;
         for (int a = 0; a < 4; a++) p->ant_p[a] = (uint32_t)g_mrc.p[a];
+#endif
         lost = 0u;
         up = cp_up(pk >> 4);
         off += need;
@@ -156,7 +224,7 @@ void cp_hook_idle(void)
     __asm__ volatile("movw r0, #0xf000\n\tmovt r0, #0x611f\n\tmov sp, r0\n\tb.w cp_hook_main\n\t");
 }
 _Static_assert(CP_CTRL_ADDR == 0x611ff000u, "the stack's top");
-_Static_assert(sizeof(cp_mrc4_t) < 2048u, "leaves the stack 2 KiB of the page");
+_Static_assert(sizeof(g_mrc) + sizeof(mrs_acc) < 2048u, "leaves the stack 2 KiB of the page");
 void cp_hook_main(void)
 #else
 __attribute__((section(".text.entry"), noreturn, used))
@@ -170,6 +238,10 @@ void cp_hook_idle(void)
     mrc_reset(&g_mrc);
 
     cp_ctrl_t *const c = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
+#if TG_CP_LAYOUT == 2
+    for (unsigned j=0; j<sizeof(mrs_info)/4; ++j) REG32(MRS_INFO+4*j) = 0;
+    MI->abi = MRS_ABI;
+#endif
     c->done_seq     = 0u;
     c->last_cycles  = 0u;
     c->out_peak     = 0u;
@@ -191,7 +263,7 @@ void cp_hook_idle(void)
                 const uint32_t t0 = REG32(DWT_CYCCNT);
                 const uint32_t op = c->op;
                 if (op == CP_OP_RESET) {
-                    cp_mrc4_reset(&g_mrc);
+                    mrc_reset(&g_mrc);
                 } else if (op == CP_OP_STREAM) {
                     cp_stream();
                 }

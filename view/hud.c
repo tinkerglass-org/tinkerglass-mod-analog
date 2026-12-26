@@ -74,6 +74,7 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     out->is_4_3 = in->bars_beside;
     out->batt_pct = in->batt_pct;
     out->batt_charging = in->batt_charging ? 1 : 0;
+    out->engine = in->engine;
     float max = 0;
     int best = 0;
     for (int a = 0; a < 4; a++) {
@@ -123,37 +124,39 @@ int hud_publish(hud_out_t *o, const g3h_cache_t *c) {
         return u == 0 ? 1 : 0;
     }
     tg_popup_hdr *m = o->map;
-    if (m && m->x == c->main_x && m->y == c->main_y && m->w == c->main_w && m->h == c->main_h)
+    if (m && m->x == c->main_x && m->y == c->main_y && m->w == c->main_w && m->h == c->main_h) {
+        o->engine = c->last_main.engine;
         return tg_popup_write_card(m, c->main_px, c->main_w, 1);
+    }
     /* a new place or size: a new file, complete before it is renamed into place */
     char tmp[300];
     snprintf(tmp, sizeof tmp, "%s.new", o->path);
     const size_t len = sizeof(tg_popup_hdr) + (size_t)c->main_w * (size_t)c->main_h * 4;
     const int fd = open(tmp, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) {
-        if (o->map && !c->last_main.cvbs_ok) hud_withdraw(o);    /* NO SIG: do not leave stale bars */
-        return -1;
-    }
+    if (fd < 0) goto failed;
     /* blocks reserved, not a sparse file: a full run directory fails here, not as SIGBUS on a write to the map */
     m = posix_fallocate(fd, 0, (off_t)len) == 0 ? mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
     close(fd);
     if (m == MAP_FAILED) {
         unlink(tmp);
-        if (o->map && !c->last_main.cvbs_ok) hud_withdraw(o);
-        return -1;
+        goto failed;
     }
     *m = (tg_popup_hdr){ .magic = TG_POPUP_MAGIC, .x = c->main_x, .y = c->main_y, .w = c->main_w, .h = c->main_h };
     tg_popup_write_card(m, c->main_px, c->main_w, 1);
     if (rename(tmp, o->path) < 0) {
         munmap(m, len);
         unlink(tmp);
-        if (o->map && !c->last_main.cvbs_ok) hud_withdraw(o);
-        return -1;
+        goto failed;
     }
     if (o->map) munmap(o->map, o->len);
     o->map = m;
     o->len = len;
+    o->engine = c->last_main.engine;
     return 1;
+failed:
+    /* A full directory must not leave bars after signal loss or a CEVA badge after fallback. */
+    if (o->map && (!c->last_main.cvbs_ok || o->engine != c->last_main.engine)) hud_withdraw(o);
+    return -1;
 }
 
 static struct {
@@ -194,7 +197,7 @@ static void *run(void *arg) {
     for (unsigned tick = 0;; tick++) {
         if (tick % 5 == 0) settings_read(R.config, &set);   /* live, as Settings changes them */
         if (tick % 10 == 0) hud_battery_look(&batt, TG_PATH_BLACKBOX_LOG);
-        hud_in_t in;
+        hud_in_t in = { 0 };
         g3h_params_t p;
         R.sample(&in);
         in.batt_pct = batt.pct;

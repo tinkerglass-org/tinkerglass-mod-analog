@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include "tg_contract.h"
 #include "quickkey.h"
+#include "lease_root.h"
 
 #define PANEL_W 1920
 #define PANEL_H 1080
@@ -124,8 +125,7 @@ static int load(void) {
 static char g_lease_path[256], g_ack_path[256];
 
 static int lease_take(void) {
-    const char *root = getenv("TG_RUN_ROOT");
-    if (!root || !*root) root = TG_PATH_RUN;
+    const char *root = screen_lease_root();
     snprintf(g_lease_path, sizeof g_lease_path, "%s/%s", root, TG_FILE_GUI_HIDE);
     snprintf(g_ack_path, sizeof g_ack_path, "%s/%s", root, TG_FILE_GUI_HIDDEN);
     for (int tries = 0; tries < 10; tries++) {

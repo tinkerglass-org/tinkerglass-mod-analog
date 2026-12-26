@@ -77,26 +77,51 @@ static inline uint8_t cp_byte(int32_t y) { y >>= 8; return (uint8_t)(y > 127 ? 1
 #define CP_MINSIZE
 #endif
 
+/* A partial sum belongs only to one contiguous piece and one reference.
+ * No smoothing or reference change is committed before the tail arrives. */
+typedef struct {
+    int32_t p[4], cr[4], ci[4];
+    uint32_t n;
+    int ref;
+} cp_w_prefix;
+
+static CP_MINSIZE void cp_accumulate(cp_w_prefix *a0, const uint32_t *src, uint32_t n, uint32_t stride)
+{
+    int32_t *p = a0->p, *cr = a0->cr, *ci = a0->ci;
+    const int r = a0->ref;
+    const uint32_t first = a0->n;
+    for (uint32_t k = first; k < n; k += CP_W_STEP) {
+        const uint32_t *x = src + k * stride;
+        uint32_t w0 = x[0], w1 = x[1];
+        if (stride == 4u) { w0 = cp_shadd8(w0, x[2]); w1 = cp_shadd8(w1, x[3]); }
+        int32_t I[4] = { (int8_t)w0, (int8_t)(w0 >> 16), (int8_t)w1, (int8_t)(w1 >> 16) };
+        int32_t Q[4] = { (int8_t)(w0 >> 8), (int8_t)(w0 >> 24), (int8_t)(w1 >> 8), (int8_t)(w1 >> 24) };
+        const int32_t ri = I[r], rq = Q[r];
+        for (int a = 0; a < 4; a++) {
+            p[a]  += I[a] * I[a] + Q[a] * Q[a];
+            cr[a] += I[a] * ri + Q[a] * rq;
+            ci[a] += Q[a] * ri - I[a] * rq;
+        }
+    }
+    a0->n = n;
+}
+
 /* Computes 8-bit MRC weights W[8] (sum |W| <= CP_W_SUM) and DC bias b[2] from every 64th sample. */
-static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32_t n, uint32_t stride,
-                                       uint32_t dc, int8_t W[8], int32_t b[2])
+static CP_MINSIZE void cp_weights_from(cp_mrc4_t *m, const uint32_t *src, uint32_t n, uint32_t stride,
+                                       uint32_t dc, int8_t W[8], int32_t b[2], cp_w_prefix *prefix)
 {
     for (int tries = 0; tries < 2; tries++) {
         const int r = m->ref;
-        int32_t p[4] = { 0, 0, 0, 0 }, cr[4] = { 0, 0, 0, 0 }, ci[4] = { 0, 0, 0, 0 };
-        for (uint32_t k = 0; k < n; k += CP_W_STEP) {
-            const uint32_t *x = src + k * stride;
-            uint32_t w0 = x[0], w1 = x[1];
-            if (stride == 4u) { w0 = cp_shadd8(w0, x[2]); w1 = cp_shadd8(w1, x[3]); }
-            int32_t I[4] = { (int8_t)w0, (int8_t)(w0 >> 16), (int8_t)w1, (int8_t)(w1 >> 16) };
-            int32_t Q[4] = { (int8_t)(w0 >> 8), (int8_t)(w0 >> 24), (int8_t)(w1 >> 8), (int8_t)(w1 >> 24) };
-            const int32_t ri = I[r], rq = Q[r];
-            for (int a = 0; a < 4; a++) {
-                p[a]  += I[a] * I[a] + Q[a] * Q[a];
-                cr[a] += I[a] * ri + Q[a] * rq;
-                ci[a] += Q[a] * ri - I[a] * rq;
-            }
+        cp_w_prefix empty;
+        cp_w_prefix *a0 = prefix && !tries && prefix->ref == r && prefix->n <= n &&
+                          !(prefix->n % CP_W_STEP) ? prefix : &empty;
+        if (a0 == &empty) {
+            for (int j=0; j<4; ++j) empty.p[j] = empty.cr[j] = empty.ci[j] = 0;
+            empty.n = 0;
+            empty.ref = r;
         }
+        cp_accumulate(a0, src, n, stride);
+        const int32_t *p = a0->p, *cr = a0->cr, *ci = a0->ci;
         if (!m->have) {
             for (int a = 0; a < 4; a++) { m->p[a] = p[a]; m->cr[a] = cr[a]; m->ci[a] = ci[a]; }
             m->have = 1;
@@ -142,8 +167,10 @@ static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32
             const int32_t ni = wi[a] >> norm_sh;
             int32_t vr = (nr * (int32_t)g + (nr >= 0 ? 32768 : -32768)) >> 16;
             int32_t vi = (ni * (int32_t)g + (ni >= 0 ? 32768 : -32768)) >> 16;
-            if (vr > 127) vr = 127; if (vr < -127) vr = -127;
-            if (vi > 127) vi = 127; if (vi < -127) vi = -127;
+            if (vr > 127) vr = 127;
+            if (vr < -127) vr = -127;
+            if (vi > 127) vi = 127;
+            if (vi < -127) vi = -127;
             W[2 * a] = (int8_t)vr;
             W[2 * a + 1] = (int8_t)vi;
         }
@@ -166,6 +193,12 @@ static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32
     }
     b[0] = (br * (int32_t)dc) >> 2;
     b[1] = (bi * (int32_t)dc) >> 2;
+}
+
+static inline void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32_t n, uint32_t stride,
+                                    uint32_t dc, int8_t W[8], int32_t b[2])
+{
+    cp_weights_from(m, src, n, stride, dc, W, b, 0);
 }
 
 #if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP

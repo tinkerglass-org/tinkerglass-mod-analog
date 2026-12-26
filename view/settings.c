@@ -36,13 +36,21 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->flywheel = 1;
     s->hold_lost = 1;
     s->cp_offload = TG_CAPS_CP;
+    s->ceva_mrc = 0;
     s->hud_side = 3;                    /* Center */
     s->hud_vpos = 2;                    /* Top */
     s->hud_size = 1;                    /* Medium */
     FILE *f = fopen(path, "r");
     if (!f) return;
+    unsigned engine_keys = 0;
     char line[128];
     while (fgets(line, sizeof line, f)) {
+        if (!strchr(line, '\n') && !feof(f)) {
+            /* A continuation of a long value must never look like an opt-in. */
+            int c;
+            while ((c = fgetc(f)) != EOF && c != '\n') {}
+            continue;
+        }
         line[strcspn(line, "\r\n")] = 0;
         char *v = strchr(line, '=');
         if (!v) continue;
@@ -60,10 +68,13 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);
         if (!strcmp(line, "cp_offload")) s->cp_offload = TG_CAPS_CP ? on(v, 1) : 0;
+        if (!strcmp(line, "mrc_engine"))
+            s->ceva_mrc = TG_CP_LAYOUT == 2 && ++engine_keys == 1 && !strcmp(v, "DSP (experimental)");
         if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 3);
         if (!strcmp(line, "hud_vpos")) s->hud_vpos = choice(v, HUD_VPOS, 2);
         if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);
     }
+    if (ferror(f)) s->ceva_mrc = 0;
     fclose(f);
 }
 

@@ -44,6 +44,7 @@
 #include "scan.h"
 #include "screen.h"
 #include "service.h"
+#include "radio_owner.h"
 #include "trim.h"
 #include "video.h"
 #include "tg_contract.h"
@@ -68,6 +69,10 @@ static void on_signal(int s) { (void)s; g_exit = 1; }
 static struct {
     pthread_mutex_t mu; pthread_cond_t cv;
     field_t f[FIELDS];
+#if TG_CP_LAYOUT == 2
+    unsigned submitted;
+    uint64_t submit_us;         /* arrival of the last block to screen_push return */
+#endif
     unsigned begun, taken;      /* fields started by the decoder / finished by the scaler */
     int lines[FIELDS];          /* decoded so far */
     double sent[FIELDS];        /* when the last of them was complete on the air, but for the radio's constant delay */
@@ -310,15 +315,24 @@ static void *scaler(void *arg) {
             if (clear) pace_end(&G.p);
             pthread_mutex_unlock(&G.mu);
         }
+#if TG_CP_LAYOUT == 2
+        uint64_t submitted = 0;
+#endif
         if (chase) {
             if (state == SHOW) { g_out.shown++; g_out.scale_us += busy; }
         } else if (b && state == SHOW) {
             const int ok = screen_push(b) == 0;
             const uint64_t lat = now_us() - f->t_us;
+#if TG_CP_LAYOUT == 2
+            if (ok) submitted = lat;
+#endif
             if (ok) { g_out.shown++; g_out.lat_sum += lat; if (lat > g_out.lat_max) g_out.lat_max = lat; }
             g_out.scale_us += busy;
         } else if (b) screen_put_back(b);
         pthread_mutex_lock(&P.mu);
+#if TG_CP_LAYOUT == 2
+        if (submitted) { ++P.submitted; P.submit_us += submitted; }
+#endif
         /* a field we gave up on (no buffer) may still be growing: it is ours until it ends */
         while (P.state[i] == GROWING && !P.quit) pthread_cond_wait(&P.cv, &P.mu);
         P.taken++;
@@ -806,9 +820,45 @@ static uint32_t heard(const radio_frame_t *r) {
 }
 
 static uint32_t g_owed;                 /* samples frame_direct had no room for; under C.mu */
+static int g_mrc_live;                  /* live four-antenna session, fixed before starting HUD and radio */
+static int g_mrc_start_fallback;
+static mrc_report_t g_mrc;              /* last delivered receipt and arrival time, under C.mu */
+static uint64_t g_mrc_at;
+static uint64_t g_mrc_hud;              /* arrival time and label in one atomic word for the HUD */
+
+static mrc_report_t engine_snapshot(void) {
+    pthread_mutex_lock(&C.mu);
+    const mrc_report_t r = g_mrc;
+    const uint64_t at = g_mrc_at;
+    pthread_mutex_unlock(&C.mu);
+    return mrc_live(g_mrc_live, r, at, now_us());
+}
+
+static void engine_text(char *s, size_t n, mrc_report_t r) {
+    char busy[16] = "n/a";
+    if (r.busy >= 0) snprintf(busy, sizeof busy, "%d.%d%%", r.busy / 10, r.busy % 10);
+    snprintf(s, n, "MRC %s reason=%s dsp_busy=%s overruns=%u",
+             mrc_label(r.engine), mrc_reason(r.fault), busy, r.overruns);
+}
+
 /* A frame of the radio or of a recording, in the cleaner or in the radio's own thread */
 static void frame_in(radio_frame_t *r) {
     pthread_mutex_lock(&C.mu);
+    if (g_mrc_live && r->u.h.n) {
+        g_mrc = r->mrc; g_mrc_at = r->t_us;
+        if (g_mrc_start_fallback && g_mrc.engine == MRC_CP) {
+            g_mrc.engine = MRC_FALLBACK;
+            g_mrc.fault = MRC_START_FAILED;
+        }
+        __atomic_store_n(&g_mrc_hud, (g_mrc_at << 8) | g_mrc.engine, __ATOMIC_RELAXED);
+        if (g_mrc.engine == MRC_ERROR) {
+            /* No raw input on this side of USB. Preserve the gap and keep
+             * a damaged or uncommitted piece out of the video decoder. */
+            g_owed += r->u.h.n + r->u.h.lost;
+            pthread_mutex_unlock(&C.mu);
+            return;
+        }
+    }
     r->u.h.lost += g_owed; g_owed = 0;
     g_lost += r->u.h.lost;
     if (r->u.h.n) {
@@ -895,6 +945,8 @@ static void hud_sample(hud_in_t *in) {
     in->sync = hud_lines(&lines, __atomic_load_n(&g_kept, __ATOMIC_RELAXED));
     in->signal_db = w ? signal_db((int)(w & 0xffffu), (int)(w >> 16 & 255u) - 128) : 0;
     in->four = in->ants == 0x0fu;                   /* IQ8X4 carries all four */
+    const uint64_t stamp = __atomic_load_n(&g_mrc_hud, __ATOMIC_RELAXED);
+    in->engine = mrc_live(g_mrc_live, mrc_plain(stamp & 255u), stamp >> 8, now_us()).engine;
     in->channel = g_name;
     in->bars_beside = g_width < TG_SCREEN_W;         /* black bars beside a 4:3 picture */
 }
@@ -917,12 +969,21 @@ static void status(int mhz) {
     const int locking = g_fields < 60, video = video_next(&v, &sec, locking), link = video_link(&sec, locking);
     const int battery = hud_battery_known();
     __atomic_store_n(&g_video, video, __ATOMIC_RELAXED);
-    snprintf(t, sizeof t, "state=viewing\nlink=%d\nvideo=%d\nnoise=%u\nsync=%u\nlines=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\nhud_battery=%d\n",
+    const mrc_report_t mrc = engine_snapshot();
+    static unsigned previous, fault;
+    if (mrc.engine && (mrc.engine != previous || mrc.fault != fault)) {
+        char line[128];
+        engine_text(line, sizeof line, mrc);
+        flight_log("%s", line);
+    }
+    previous = mrc.engine; fault = mrc.fault;
+    snprintf(t, sizeof t, "state=viewing\nlink=%d\nvideo=%d\nnoise=%u\nsync=%u\nlines=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\nhud_battery=%d\n"
+             "mrc_engine=%s\nmrc_reason=%s\ndsp_busy_permille=%d\ndsp_overruns=%u\n",
              link, video, pct, n ? 100 * ok / n : 0, kept, signal_db(peak, gain), g_name, mhz,
-             D.out_h == 288 ? "PAL" : "NTSC", battery);
+             D.out_h == 288 ? "PAL" : "NTSC", battery, mrc_label(mrc.engine), mrc_reason(mrc.fault), mrc.busy, mrc.overruns);
     /* It is on flash: at once when something changed, else every 3 s (the service waits 6) */
     static int was = -1, same;
-    const int now = link | video << 1 | (D.out_h == 288) << 2 | battery << 3;
+    const int now = link | video << 1 | (D.out_h == 288) << 2 | battery << 3 | (int)mrc.engine << 4 | (int)mrc.fault << 8;
     if (g_fields >= 60 && now == was && ++same < 3) return;
     if (later(LATER_STATUS, g_status, t)) { was = now; same = 0; }
 }
@@ -998,9 +1059,31 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
         if (lk.weak) snprintf(share + w, sizeof share - w, " (%+.1f in %u%% under %d dB)", lk.weak_db / lk.weak * HB_SIDES, lk.weak * 100 / looks, WEAK_DB);
     }
     single0 += one; pair0 += two;
-    char n3[128] = "";
+    char n3[320] = "", engine[128] = "";
+    if (g_mrc_live) {
+        memcpy(engine, " | ", 3);
+        engine_text(engine + 3, sizeof engine - 3, engine_snapshot());
+    }
 #if TG_CP_LAYOUT == 2
-    snprintf(n3, sizeof n3, " | cp %.1f at most, align %x, gain set again %u", (double)r.cp_most / IQP_SMALL_N, r.align, r.gain_again);
+    /* Separate radio and display-queue intervals. Neither includes camera
+     * acquisition or panel scanout. An empty interval has no mean. */
+    const unsigned n = r.lat_n - r0.lat_n;
+    pthread_mutex_lock(&P.mu);
+    const unsigned submitted = P.submitted;
+    const uint64_t submit_us = P.submit_us;
+    P.submitted = 0; P.submit_us = 0;
+    pthread_mutex_unlock(&P.mu);
+    screen_stats_t display;
+    screen_stats(&display);
+    snprintf(n3, sizeof n3, " | cp %.1f at most, align %x, gain set again %u"
+             " | ring_to_usb_us=%.2f n=%u last_to_queue_us=%.2f fields=%u dropped_total=%u errors_total=%u"
+             " cp=%u ceva=%u fallback=%u invalid=%u overruns=%u",
+             (double)r.cp_most / IQP_SMALL_N, r.align, r.gain_again,
+             n ? (r.lat_us - r0.lat_us) / n : -1., n,
+             submitted ? (double)submit_us / submitted : -1., submitted, display.dropped, display.errors,
+             r.engines[MRC_CP] - r0.engines[MRC_CP], r.engines[MRC_CEVA] - r0.engines[MRC_CEVA],
+             r.engines[MRC_FALLBACK] - r0.engines[MRC_FALLBACK], r.engines[MRC_ERROR] - r0.engines[MRC_ERROR],
+             r.overruns - r0.overruns);
 #endif
     char late[200] = "";
     pthread_mutex_lock(&G.mu);
@@ -1010,19 +1093,19 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
     memset(G.late, 0, sizeof G.late);
     pthread_mutex_unlock(&G.mu);
     flight_log("t=%.0f %d MHz bw=%s fields/s=%.1f synced=%u%% noise=%.1f%% weak=%d signal_db=%d gain=%d | lost: decoder %.2f%% ring %.2f%% "
-               "pauses %u (%.0f ms) | gain changes %u, restarts %u | hook %.1f cycles/sample, usb %.1f | pairs %u%%%s%s%s",
+               "pauses %u (%.0f ms) | gain changes %u, restarts %u | hook %.1f cycles/sample, usb %.1f | pairs %u%%%s%s%s%s",
                (t - start) / 1e6, mhz, (g_flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", f / s, f ? (V.synced - synced0) * 100 / f : 0,
                g_steps - steps0 ? (g_jumps - jumps0) * 100.0 / (g_steps - steps0) : 0, D.wk, signal_db(pk, pk_gain), pk_gain,
                (g_lost - lost0) * 100.0 / rate, (r.ring_lost - r0.ring_lost) * 100.0 / rate, r.pauses - r0.pauses, (r.paused - r0.paused) * 1000.0 / RADIO_RATE,
                r.gains - r0.gains, r.restarts - r0.restarts, r.packed - r0.packed ? (double)(r.pack_cycles - r0.pack_cycles) / (r.packed - r0.packed) : 0,
-               r.packed - r0.packed ? (double)(r.usb_cycles - r0.usb_cycles) / (r.packed - r0.packed) : 0, one + two ? two * 100u / (one + two) : 0u, n3, share, late);
+               r.packed - r0.packed ? (double)(r.usb_cycles - r0.usb_cycles) / (r.packed - r0.packed) : 0, one + two ? two * 100u / (one + two) : 0u, engine, n3, share, late);
     last = t; lost0 = g_lost; jumps0 = g_jumps; steps0 = g_steps; fields0 = V.fields; synced0 = V.synced; r0 = r;
 }
 
 int main(int argc, char **argv) {
     int mhz = 0, secs = 0, antennas = RADIO_ALL;
     uint32_t flags = RADIO_FLAGS;
-    int fixed_flags = 0;
+    int fixed_flags = 0, normal_ceva = 0;
     analog_settings_t set;
     settings_read(TG_PATH_CONFIG "/" SETTINGS_FILE, &set);
     const char *file = NULL;
@@ -1030,7 +1113,15 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
     if (argc == 3 && !strcmp(argv[1], "serve")) return service(TG_PATH_ANALOG_DIR, "/proc/self/exe", argv[2], &g_exit);
-    if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
+    if (argc == 3 && !strcmp(argv[1], "load")) {
+        /* The standalone loader must not bypass a service recovery or a
+         * same-boot quarantine. A request to restore stock is still allowed. */
+        if (TG_CP_LAYOUT == 2) {
+            enum radio_owner owner = radio_owner_read(TG_PATH_ANALOG_DIR "/" SERVICE_RADIO);
+            if (owner != OWNER_NONE && owner != OWNER_PREVIOUS) return 1;
+        }
+        return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "stock")) return gfsk_back(), radio_stock(1) < 0;
     if (argc == 2 && !strcmp(argv[1], "panel")) { const int r = screen_back() < 0; fflush(NULL); _exit(r); }    /* as at the end of main */
     if (argc >= 3 && !strcmp(argv[1], "scan")) {
@@ -1043,7 +1134,7 @@ int main(int argc, char **argv) {
         const int r = scan(argv[2], common, &g_exit);
         return r == -2 ? SCAN_DEAF : r < 0;
     }
-    for (int c; (c = getopt(argc, argv, "f:t:r:F:g:a:s:n:w")) != -1;) {
+    for (int c; (c = getopt(argc, argv, "f:t:r:F:g:a:s:n:weE:")) != -1;) {
         if (c == 'f') mhz = atoi(optarg);
         else if (c == 't') secs = atoi(optarg);
         else if (c == 'r') file = optarg;
@@ -1053,6 +1144,8 @@ int main(int argc, char **argv) {
         else if (c == 's') g_status = optarg;
         else if (c == 'n') g_name = optarg;
         else if (c == 'w') g_chase = 0;         /* whole fields only */
+        else if (c == 'e') g_mrc_start_fallback = 1;
+        else if (c == 'E') normal_ceva = !strcmp(optarg, "10") ? 10 : !strcmp(optarg, "20") ? 20 : -1;
         else mhz = 0, optind = argc;
     }
     if (!mhz == !file) {
@@ -1062,6 +1155,9 @@ int main(int argc, char **argv) {
                         "       %s serve <hook>               what the menu starts (service.c)\n", argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
+    if (normal_ceva && (file || fixed_flags || antennas != RADIO_ALL || normal_ceva < 0)) return 1;
+    if (!file && !fixed_flags && (g_status || normal_ceva || g_mrc_start_fallback) &&
+        !settings_engine_matches(&set, normal_ceva, g_mrc_start_fallback)) return VIEW_RESELECT;
 
     int rc = 1, scaling = 0, cleaning = 0, pacing = 0;
     pthread_t th, cl, pa;
@@ -1099,11 +1195,13 @@ int main(int argc, char **argv) {
     }
     __atomic_store_n(&g_mrc4_dc, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? 3 : 2, __ATOMIC_RELAXED);
     g_flags = flags;
+    g_mrc_live = TG_CP_LAYOUT == 2 && !file && antennas == RADIO_ALL && (flags & IQP_F_FOUR);
     if (!file && g_status) hud_start(hud_sample, TG_PATH_CONFIG "/" SETTINGS_FILE);   /* before first_in_line: not real-time */
     if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d, %s", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain, shape_name(set.shape));
     if (!file && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR)))
         flight_log("antennas: %s combined%s", (flags & IQP_F_FOUR) ? "all four" : "the best two",
-                   (flags & IQP_F_CP_OFFLOAD) ? " (CP offload)" : "");
+                   (flags & IQP_F_CP_OFFLOAD) ? " (CP offload requested)" : "");
+    if (normal_ceva) radio_no_restart();
     if (!file && radio_start(antennas, flags) < 0) goto out;
     if (!file) {
         /* A stream in which the radio writes every sample twice loses half of them to its ring (seen 2026-12-10). The hook held a
@@ -1114,6 +1212,7 @@ int main(int argc, char **argv) {
         radio_stats_t rs;
         radio_stats(&rs);
         if (rs.packed && rs.ring_lost * 4 > rs.packed) {
+            if (normal_ceva) { flight_log("radio: CEVA stream lost samples at startup"); goto out; }
             flight_log("radio: %.0f%% lost at the start, the stream starts again", rs.ring_lost * 100.0 / (double)(rs.packed + rs.ring_lost));
             radio_stop();
             if (radio_start(antennas, flags) < 0) goto out;
@@ -1132,6 +1231,10 @@ int main(int argc, char **argv) {
     } else if (pthread_create(&cl, NULL, cleaner, NULL) != 0) goto out;
     else cleaning = 1;
     rc = 0;
+#if TG_CP_LAYOUT == 2
+    uint64_t check_normal_ceva = start + 2000000;
+    uint32_t accepted = 0;
+#endif
     while (!g_exit && (!secs || now_us() - start < (uint64_t)secs * 1000000u)) {
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
@@ -1154,11 +1257,23 @@ int main(int argc, char **argv) {
             cleaning = 1;
         }
         const uint64_t t = now_us();
+#if TG_CP_LAYOUT == 2
+        if (normal_ceva && t >= check_normal_ceva) {
+            radio_stats_t r;
+            radio_stats(&r);
+            check_normal_ceva = t + 1000000;
+            if (r.failed || r.restarts || !mrc_progress(r.engines, &accepted)) {
+                flight_log("CEVA stream unavailable: restoring stock before CP fallback");
+                rc = 1;
+                break;
+            }
+        }
+#endif
         if (!g_status && t - last >= 2000000) { report((t - last) / 1e6); last = t; }
         if (g_status && t - last >= (g_fields < 60 ? 250000 : 1000000)) {
             status(mhz); clock_keep(); last = t;
             /* the filters change at once; another bandwidth, antennas, shape or offload start again, which the service does */
-            const int wide = set.wide, combine = set.combine, shape = set.shape, cp_off = set.cp_offload;
+            const int wide = set.wide, combine = set.combine, shape = set.shape, cp_off = set.cp_offload, ceva = set.ceva_mrc;
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
@@ -1170,6 +1285,7 @@ int main(int argc, char **argv) {
             if (!file && set.shape != shape) { flight_log("picture shape set to %s: the picture starts again", shape_name(set.shape)); rc = VIEW_RESTART; break; }
             if (!file && !fixed_flags && set.combine != combine) { flight_log("antennas: %s, the picture starts again", set.combine == 2 ? "all four combined" : set.combine ? "two combined" : "the best one"); rc = VIEW_RESTART; break; }
             if (!file && !fixed_flags && set.combine == 2 && set.cp_offload != cp_off) { flight_log("CP offload %s: the picture starts again", set.cp_offload ? "on" : "off"); rc = VIEW_RESTART; break; }
+            if (!file && !fixed_flags && set.ceva_mrc != ceva) { flight_log("MRC engine changed: the picture starts again"); rc = VIEW_RESTART; break; }
         }
         if (g_status) flight_report(mhz, t, start);
     }

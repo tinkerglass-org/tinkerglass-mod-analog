@@ -24,6 +24,7 @@ typedef struct {
     const char *channel;    /* "B3" */
     int batt_pct;           /* 0..100 goggles battery from dji_sys log, or -1 if unavailable */
     int batt_charging;      /* 1 while charging */
+    unsigned engine;        /* live MRC_* state, independent of reception quality */
 } hud_in_t;
 
 /* The goggles' battery, from the last whole report in dji_sys' log (as tgd.c). 1 = found, `at` is its
@@ -64,7 +65,7 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
 
 /* The frame file: a new file renamed over the old one when the HUD moves or changes its size, else only what changed.
  * Returns 1 published, 0 nothing changed, -1 the file could not be made; with the HUD off the file goes. */
-typedef struct { char path[256]; tg_popup_hdr *map; size_t len; } hud_out_t;
+typedef struct { char path[256]; tg_popup_hdr *map; size_t len; unsigned engine; } hud_out_t;
 int hud_publish(hud_out_t *o, const g3h_cache_t *c);
 
 typedef void (*hud_sample_fn)(hud_in_t *in);
