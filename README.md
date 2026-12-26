@@ -36,12 +36,13 @@ settings open over an O4 picture.
 | Tile | |
 |---|---|
 | Search | OK: a new search of the band, then the channel list. With a picture on air it asks for a second OK (`OK?`), as the list does: a search takes the picture away for about 13 s (9 s at 10 MHz) |
+| Lost drone | OK: the [finder](#finder) |
 | Band | Up/Down: the band letter |
 | Channel | Up/Down: the channel number |
 | Frequency | what band and channel give; **OK TO TUNE** over it while they are not tuned yet |
 | Signal | the picture's level, bars from its sync, NTSC or PAL; green with a picture, amber with a carrier only |
 
-Left/Right move between Search, Band and Channel. Up/Down only choose; a choice not yet tuned shows in
+Left/Right move between Search, Lost drone, Band and Channel. Up/Down only choose; a choice not yet tuned shows in
 amber. OK on Band or Channel tunes it; Back closes without tuning, and so does 10 s without a key. Only
 channels the radio takes (5470 to 5969 MHz) are offered: band X, L1-4, D1-3, U1-7 and H8 are skipped.
 In DJI's menus and panels the joystick stays theirs: the picture's process (`view/quickkey.c`) claims the key
@@ -60,6 +61,29 @@ through core.display's lease, which keeps it from the UI only while the UI shows
 | Camera view | a double tap on the goggles does nothing while analog is on: DJI's camera view cannot show beside the picture, and switching it off crashed DJI's media service again and again. Analog chosen while the camera view is on closes it first; if it does not close, analog is refused with a message |
 
 O4's link, battery and connection displays are hidden while analog is on.
+
+### Finder
+
+For a drone that is down with its battery connected and its video transmitter on: the quick bar's **Lost drone**
+([finder.c](finder.c)). It only listens. A card shows the level of the tuned channel (smoothed over about half a second), the
+strongest so far, whether it is stronger or weaker than 2.4 s ago, and, with `antennas` at All four, the headset's left, middle and
+right antennas: the one that is 3 dB stronger than both others is lit. A beep comes every 1.5 s at -88 dB and every 0.13 s at -28 dB.
+OK switches the sound, Left starts the strongest anew, Back closes.
+
+- It hears the channel, not the drone: another transmitter on it, or a strong one beside it, sounds the same. Without lines on
+  time the beep is lower and the card says "A signal without a picture"; that needs -76 dB, as Wi-Fi and others came up to -60 dB
+  without a picture in the logs of one Goggles 3. An empty channel measured -83 to -92 dB there.
+- Many flight controllers can lower the transmitter's power when disarmed: then it is heard from less far.
+- How much the sides tell about the direction is not measured. The middle is the stronger of the two crossed antennas, so with the
+  same noise on all four it reads a little higher than the others.
+- The Sounds mod's volume and its Off apply to the beeps too while its Apply to all sounds is on.
+
+The viewer's HUD thread sends the numbers to `run/analog/finder.sock`; the finder sends its beeps one at a time to the UI process
+([beeper.c](beeper.c)), so they end with it.
+
+Tested in a fork on this mod's v0.7.0, on one Goggles 3 with an NTSC camera: on the bench, and open for 9 and 67 s in the flight
+session of 2026-12-23. Finding a drone that is really lost has not been tried. On this version only host tests have run. Not tried on
+a Goggles N3.
 
 ### Settings
 
@@ -292,6 +316,8 @@ In the mod's run folder (`run/analog/`):
 |---|---|---|
 | `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
 | `service.log` | service and its children | what they print, emptied at 256 KiB; the console's Logs shows it as Analog |
+| `beep.sock` | the UI's part ([beeper.c](beeper.c)) | the analog programs send their beeps here ([beep.h](beep.h)) |
+| `finder.sock` | the [finder](#finder), while it is open | the picture's level five times a second ([finder.h](finder.h)) |
 
 Live Spectrum snapshots travel over a RAM-only abstract-namespace `AF_UNIX` `SOCK_DGRAM` socket bound by `channels` (no files written in `run/analog/` during continuous sweeps).
 
