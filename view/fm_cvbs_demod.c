@@ -34,7 +34,9 @@
  */
 
 #include "fm_cvbs_demod.h"
+#include "../gen/tg_analog_contract.h"
 #include <string.h>
+#include <stdlib.h>
 
 #if defined(__aarch64__) && !defined(CVBS_NO_NEON)
 #include <arm_neon.h>
@@ -704,6 +706,21 @@ static void weak_chroma(fm_cvbs_demod_t *d, int cn, int16_t *dr, int16_t *dg, in
     d->wk_acc_ok = 1;
     const int n = d->wk_across;
     for (int p = 0; p < 2; p++) weak_box(pl[p], cn, n);
+    /* Shrink the U,V vector along its radius. Subtracting a threshold per axis
+     * can erase the smaller component and rotate the hue. 1.24 matches the
+     * original grey-patch noise in the synthetic phase-noise sweep. */
+    if (d->colour.preserve_hue && d->wk_core) {
+        const float threshold = 1.24f * d->wk_core;
+        for (int k = 0; k < cn; k++) {
+            const float u = db[k] / 130.0f, v = dr[k] / 73.0f;
+            const float radius = __builtin_sqrtf(u*u + v*v);
+            const float gain = radius > threshold ? 1.0f - threshold / radius : 0.0f;
+            db[k] = (int16_t)__builtin_lrintf(db[k] * gain);
+            dr[k] = (int16_t)__builtin_lrintf(dr[k] * gain);
+            dg[k] = (int16_t)-qadd16(q15mul(db[k], 6370), q15mul(dr[k], 16699));
+        }
+        return;
+    }
     /* Coring: U and V each lose wk_core luma codes (B = 2.032 U, R = 1.140 V, Q6) */
     const int tb = d->wk_core * 130, tr = d->wk_core * 73;
     int i = 0;
@@ -729,6 +746,41 @@ static void weak_chroma(fm_cvbs_demod_t *d, int cn, int16_t *dr, int16_t *dg, in
         dr[i] = (int16_t)r2;
         dg[i] = (int16_t)-qadd16(q15mul(b2, 6370), q15mul(r2, 16699));
     }
+}
+
+/* Residual NTSC cross-colour tends to reverse direction between adjacent lines.
+ * Average only opposing vectors of comparable size on two textured lines. Store
+ * the unfiltered offsets, so cancellation never feeds back into the next row. */
+static void reduce_rainbows(fm_cvbs_demod_t *d, int cn, int16_t *dr, int16_t *dg, int16_t *db,
+                            const int16_t *yb, int yn, float inv_span)
+{
+    const int have = d->rainbow_valid && d->rainbow_line == d->line_ctr - 1u;
+    int16_t *rgb[3] = { dr, dg, db };
+    for (int k = 0; k < cn; k++) {
+        const int i = k * d->c_dec;
+        int detail = 0;
+        if (i >= 2 && i + 2 < yn) {
+            const int edges = abs(yb[i+2] - yb[i-2]) + abs(yb[i+1] - yb[i-1]) + abs(yb[i] - yb[i-2]);
+            detail = edges * inv_span > 0.20f * Q13_F;
+        }
+        if (have && detail && d->rainbow_detail[k]) {
+            const int u = db[k] / 130, v = dr[k] / 73;
+            const int pu = d->rainbow_prev[2][k] / 130, pv = d->rainbow_prev[0][k] / 73;
+            const int a = u*u + v*v, b = pu*pu + pv*pv;
+            if (u*pu + v*pv < 0 && a < 4*b && b < 4*a) {
+                for (int ch = 0; ch < 3; ch++) {
+                    const int mid = rgb[ch][k];
+                    rgb[ch][k] = (int16_t)rhadd16(mid, d->rainbow_prev[ch][k]);
+                    d->rainbow_prev[ch][k] = (int16_t)mid;
+                }
+                continue;   /* both detail flags are already true */
+            }
+        }
+        d->rainbow_detail[k] = (uint8_t)detail;
+        for (int ch = 0; ch < 3; ch++) d->rainbow_prev[ch][k] = rgb[ch][k];
+    }
+    d->rainbow_line = d->line_ctr;
+    d->rainbow_valid = 1;
 }
 
 /* ====================================================================================
@@ -781,6 +833,23 @@ static inline void yuv16(uint8x16_t b, uint8x16_t g, uint8x16_t r, uint8_t *y, u
 #define PX_OUT_T uint32_t *
 #endif
 
+#if TG_TUNE_LAYOUT == 2
+/* N3: keep highlight detail above 100 IRE with a soft knee instead of clipping white at 255. */
+#define LUMA_KNEE_Q6    (220 * 64)
+#define LUMA_KNEE_SLOPE 37          /* 37/64 = 0.578: 100 IRE -> 240, 110 IRE -> 255 */
+#if CVBS_NEON
+#define HIGH_LIGHTSD8(yv) do { \
+            const int16x8_t lk_ = vdupq_n_s16(LUMA_KNEE_Q6); \
+            const int16x8_t ov_ = vsubq_s16(vmaxq_s16((yv), lk_), lk_); \
+            const int16x8_t cp_ = vqrdmulhq_s16(ov_, vdupq_n_s16(LUMA_KNEE_SLOPE * 512)); \
+            (yv) = vqaddq_s16(vsubq_s16((yv), ov_), cp_); } while (0)
+#else
+#define HIGH_LIGHTSD8(yv) do { (void)0; } while (0)
+#endif
+#else
+#define HIGH_LIGHTSD8(yv) do { (void)0; } while (0)
+#endif
+
 static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
                         const int16_t *db, PX_OUT_T row)
 {
@@ -798,6 +867,7 @@ static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr,
             const int16x8_t yn = vreinterpretq_s16_u8(vqtbl2q_u8(t, vaddq_u8(ix, two))); \
             int16x8_t yv = vqaddq_s16(ya, vqrdmulhq_s16(vqsubq_s16(yn, ya), vld1q_s16(c->w[g]))); \
             yv = vqrdmulhq_s16(vqshlq_s16(vqsubq_s16(yv, blank), sy), my); \
+            HIGH_LIGHTSD8(yv); \
             if (dr) { \
                 const uint8x16_t cx = vld1q_u8(c->cidx[g]); \
                 const int cb = c->cbase[g]; \
@@ -840,6 +910,9 @@ static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr,
             const int16_t *p = yb + c->base[g] + (c->idx[g][2 * j] >> 1);
             int32_t yv = qadd16(p[0], q15mul(qsub16(p[1], p[0]), c->w[g][j]));
             yv = q15mul(qshl16(qsub16(yv, c->blank), c->sy), c->my);
+#if TG_TUNE_LAYOUT == 2
+            if (yv > LUMA_KNEE_Q6) yv = LUMA_KNEE_Q6 + (((yv - LUMA_KNEE_Q6) * LUMA_KNEE_SLOPE + 32) >> 6);
+#endif
             uint32_t r8, g8, b8;
             if (dr) {
                 const int ck = c->cbase[g] + (c->cidx[g][2 * j] >> 1);
@@ -863,6 +936,82 @@ static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr,
 /* ====================================================================================
  * Tables
  * ==================================================================================== */
+
+/* Shift the chroma lookup, not the completed row. Clamp to the active area
+ * and keep the same input span so alignment never needs additional samples. */
+static int chroma_indices(fm_cvbs_demod_t *d, int si, double step, int *simd)
+{
+    int base = 0;
+    for (int px = 0; px < CVBS_OUT_W; px++) {
+        int src = px - d->colour.shift;
+        if (src < 0) src = 0;
+        if (src >= CVBS_OUT_W) src = CVBS_OUT_W - 1;
+        const int kk = (int)((1.0 + src * step) / d->c_dec + 0.5);
+        const int g = px >> 3, j = px & 7;
+        if (!j) d->pc_base[si][g] = (uint16_t)(base = kk);
+        int o = kk - base;
+        if (o > 7) { *simd = 0; o = 7; }
+        d->pc_idx[si][g][2*j] = (uint8_t)(2*o);
+        d->pc_idx[si][g][2*j+1] = (uint8_t)(2*o + 1);
+    }
+    return (int)((1.0 + (CVBS_OUT_W - 1) * step) / d->c_dec + 0.5);
+}
+
+void fm_cvbs_colour(fm_cvbs_demod_t *d, const cvbs_colour_t *colour)
+{
+    const cvbs_colour_t old = d->colour;
+    d->colour = *colour;
+    if (old.reduce_rainbows != colour->reduce_rainbows) d->rainbow_valid = 0;
+    if (old.shift != colour->shift)
+        for (int si = 0; si < 2; si++) {
+            const double step = (si ? 52.0 : 52.4) * (d->sample_rate_hz * 1e-6) / CVBS_OUT_W;
+            chroma_indices(d, si, step, &d->px_simd[si]);
+        }
+    if (old.saturation == colour->saturation && old.contrast == colour->contrast &&
+        old.shadows == colour->shadows && old.highlights == colour->highlights &&
+        old.black == colour->black && old.midtones == colour->midtones) return;
+    d->tone_active = colour->contrast || colour->shadows || colour->highlights || colour->black || colour->midtones;
+    /* Two triangular adjustments peak at quarter and three-quarter grey.
+     * Both fade to zero at black, mid-grey and white, and stay zero beyond them. On the N3 the
+     * highlight knee puts 100-110 IRE at 240-255: keep that headroom rather than clip it at 235. */
+#if TG_TUNE_LAYOUT == 2
+    const int top = 255;
+#else
+    const int top = 235;
+#endif
+    /* Black level and midtones first: the FPV cameras' black sits some levels above blanking, and their picture is
+     * a milky 30-210 of 16-235 (measured on N3 DVRs). [16 + black, 235] is stretched to [16, 235] and bent by a power
+     * curve that leaves both ends where they are; above 235 it goes on in a straight line. */
+    const double b0 = 16 + colour->black, gamma = 1.0 - colour->midtones / 100.0;
+    for (int i = 0; i < 256; i++) {
+        double v = i;
+        if (colour->black || colour->midtones) {
+            const double t = (i - b0) / (235.0 - b0);
+            v = t <= 0 ? 16 : t < 1 ? 16 + 219.0 * __builtin_pow(t, gamma) : 16 + 219.0 * t;
+        }
+        const double x = (v - 16) / 219.0;
+        double w = 1.0 - __builtin_fabs(4.0*x - (x < 0.5 ? 1.0 : 3.0));
+        if (w < 0) w = 0;
+        const int lift = x < 0.5 ? colour->shadows : colour->highlights;
+        const int y = rnd_d(v + (v - 125.5) * colour->contrast / 100.0 + w * lift);
+        const int c = rnd_d(i + (i - 128) * colour->saturation / 100.0);
+        d->tone[i] = (uint8_t)(y < 16 ? 16 : y > top ? top : y);
+        d->saturation[i] = (uint8_t)(c < 16 ? 16 : c > 240 ? 240 : c);
+    }
+}
+
+#ifdef CVBS_OUT_YUV
+static inline void grade_line(const fm_cvbs_demod_t *d, px_out_t row)
+{
+    if (d->tone_active)
+        for (int i = 0; i < CVBS_OUT_W; i++) row.y[i] = d->tone[row.y[i]];
+    if (d->colour.saturation)
+        for (int i = 0; i < CVBS_OUT_W / 2; i++) {
+            row.cb[i] = d->saturation[row.cb[i]];
+            row.cr[i] = d->saturation[row.cr[i]];
+        }
+}
+#endif
 
 /* Build everything in the line decoder that depends only on the sample rate and the
  * video standard: the line geometry never changes from line to line. */
@@ -1028,24 +1177,7 @@ static void line_tables_init(fm_cvbs_demod_t *d)
         d->yb_n[si] = (imax + 2 + 7) & ~7;
 
         /* Nearest chroma sample: chroma window k is centred dec*k - 0.5 samples after pixel 0's sample */
-        int kmax = 0;
-        {
-            int base = 0;
-            for (int px = 0; px < CVBS_OUT_W; px++) {
-                const double pos = 0.5 + (double)px * step;
-                const int kk = (int)((pos + 0.5) / (double)dec + 0.5);
-                const int g = px >> 3, j = px & 7;
-                if (j == 0) {
-                    base = kk;
-                    d->pc_base[si][g] = (uint16_t)kk;
-                }
-                int o = kk - base;
-                if (o > 7) { simd = 0; o = 7; }
-                d->pc_idx[si][g][2 * j]     = (uint8_t)(2 * o);
-                d->pc_idx[si][g][2 * j + 1] = (uint8_t)(2 * o + 1);
-                if (kk > kmax) kmax = kk;
-            }
-        }
+        const int kmax = chroma_indices(d, si, step, &simd);
         d->px_simd[si] = simd;
         int cn = (kmax + 1 + 7) & ~7;
         if (cn + 8 > CVBS_CHROMA_MAX) cn = 0;   /* no color at this rate */
@@ -1653,6 +1785,10 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
 
     if (!use_chroma) {
         pixels_line(yb, &pc, 0, 0, 0, row);
+#ifdef CVBS_OUT_YUV
+        grade_line(d, row);
+#endif
+        d->rainbow_valid = 0;
         d->pal_prev_valid = 0;
         return;
     }
@@ -1707,12 +1843,20 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
 
     int16_t dr[CVBS_CHROMA_MAX], dg[CVBS_CHROMA_MAX], db[CVBS_CHROMA_MAX];
     chroma_line(act - d->c_dec, &cc, dr, dg, db);
+    /* PAL's alternating V would erase real narrow colour stripes here. */
+    if (d->colour.reduce_rainbows && !is_pal && !d->wk)
+        reduce_rainbows(d, cn, dr, dg, db, yb, yn, inv_video_span);
+    else
+        d->rainbow_valid = 0;
     if (d->wk) weak_chroma(d, cn, dr, dg, db);
     for (int i = cn; i < cn + 8; i++) dr[i] = dg[i] = db[i] = 0;
     d->pal_prev_line  = d->line_ctr;
     d->pal_prev_valid = 1;
 
     pixels_line(yb, &pc, dr, dg, db, row);
+#ifdef CVBS_OUT_YUV
+    grade_line(d, row);
+#endif
 }
 
 /* ====================================================================================
@@ -1953,6 +2097,7 @@ static void update_fly(fm_cvbs_demod_t *d)
 
 static void h_unlock(fm_cvbs_demod_t *d)
 {
+    d->rainbow_valid = 0;
     d->hsync_locked = 0;
     d->h_conf = 0;
     d->h_lines = 0;
@@ -2631,6 +2776,7 @@ int fm_cvbs_process_phase8(fm_cvbs_demod_t *d, const uint8_t *ph, uint32_t count
 int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
 {
     if (count == 0u) return 0;
+    d->rainbow_valid = 0;
     int fields = 0;
     /* a locked flywheel predicts the next sync from its own period */
     const double nom = (d->flywheel && d->hsync_locked) ? (double)d->p_est : (double)d->nom_line_samples;

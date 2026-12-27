@@ -23,6 +23,7 @@
 #ifndef ODJI_FM_CVBS_DEMOD_H
 #define ODJI_FM_CVBS_DEMOD_H
 
+#include "colour.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -61,6 +62,14 @@ typedef struct {
     int      steady_black;     /* 1 = each line takes the smoothed blanking level instead of its own back porch's */
     int      flywheel;         /* 1 = line and field flywheel (pulses only where predicted; default), 0 = any pulse */
     cvbs_std_t force_std;      /* CVBS_STD_AUTO, NTSC, or PAL */
+
+    cvbs_colour_t colour;
+    uint8_t tone[256], saturation[256];       /* video-range output curves */
+    int tone_active;
+    int16_t rainbow_prev[3][CVBS_CHROMA_MAX];
+    uint8_t rainbow_detail[CVBS_CHROMA_MAX];
+    uint32_t rainbow_line;
+    int rainbow_valid;
 
     /* Discriminator state */
     int32_t  prev_i;
@@ -245,6 +254,8 @@ typedef struct {
     float    vs_frac;           /* where in its line the last V-sync was detected (0..1 of a line) */
 } fm_cvbs_demod_t;
 
+/* Apply on the decoder thread, after init. */
+void fm_cvbs_colour(fm_cvbs_demod_t *d, const cvbs_colour_t *colour);
 /* Initialize demodulator state for a given sample rate (e.g. 15360000 or 7680000). */
 void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color);
 

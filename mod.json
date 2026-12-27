@@ -163,6 +163,93 @@
       "live": true,
       "help": "4:3 fills 1440x1080; 16:9 fills the whole width for a wide camera. Native 2x centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The picture starts again a second or two later."
     },
+    "preserve_hue": {
+      "type": "bool",
+      "label": "Preserve weak colour",
+      "default": false,
+      "live": true,
+      "help": "Experimental. Reduce colour noise without shifting the hue. Active only while Calm weak picture is filtering a weak signal."
+    },
+    "reduce_rainbows": {
+      "type": "bool",
+      "label": "Reduce rainbows (NTSC)",
+      "default": false,
+      "live": true,
+      "help": "Experimental. Suppress false colour on fine diagonal detail on a clean NTSC signal. May soften thin coloured edges. Inactive on PAL."
+    },
+    "saturation": {
+      "type": "int",
+      "label": "Saturation",
+      "default": 100,
+      "min": 0,
+      "max": 150,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Colour strength. 100% keeps the original colour, 0% gives monochrome."
+    },
+    "contrast": {
+      "type": "int",
+      "label": "Contrast",
+      "default": 100,
+      "min": 80,
+      "max": 120,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Contrast around mid-grey. 100% keeps the original picture. High values can clip detail."
+    },
+    "shadows": {
+      "type": "int",
+      "label": "Shadows",
+      "default": 0,
+      "min": -16,
+      "max": 16,
+      "step": 2,
+      "live": true,
+      "help": "Lift or darken shadow detail. Zero keeps the original shadows."
+    },
+    "highlights": {
+      "type": "int",
+      "label": "Highlights",
+      "default": 0,
+      "min": -16,
+      "max": 16,
+      "step": 2,
+      "live": true,
+      "help": "Lift or darken bright detail. Zero keeps the existing highlight curve."
+    },
+    "black_level": {
+      "type": "int",
+      "label": "Black level",
+      "default": 0,
+      "min": 0,
+      "max": 32,
+      "step": 2,
+      "live": true,
+      "help": "Turn a greyish, milky black into true black. Raise it until the darkest parts look black, not grey; too far and shadow detail goes. Zero keeps the original."
+    },
+    "midtones": {
+      "type": "int",
+      "label": "Midtones",
+      "default": 0,
+      "min": -20,
+      "max": 20,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Darken (negative) or brighten the middle greys without moving black or white. Negative tames a washed-out, too-white picture."
+    },
+    "colour_shift": {
+      "type": "int",
+      "label": "Colour alignment",
+      "default": 0,
+      "min": -4,
+      "max": 4,
+      "step": 1,
+      "live": true,
+      "help": "Move colour relative to brightness in source pixels. Negative moves left, positive right. Start at zero."
+    },
     "hud_side": {
       "type": "enum",
       "label": "Reception HUD",

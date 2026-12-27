@@ -149,7 +149,16 @@ static int grey_at(double ire) {
 static void shadows(void) {
     const int black = grey_at(0), dark = grey_at(4), white = grey_at(100);
     printf("blanking level %d, 4 IRE %d, 100 IRE %d\n", black, dark, white);
-    CHECK(black <= 3 && dark >= black + 6 && dark <= 16 && white >= 250, "%s: %d, %d, %d", pal ? "PAL" : "NTSC", black, dark, white);
+    CHECK(black <= 3 && dark >= black + 6 && dark <= 16, "%s: %d, %d", pal ? "PAL" : "NTSC", black, dark);
+#if TG_TUNE_LAYOUT == 2
+    /* N3 reserves headroom above nominal white. The synthetic PAL source
+     * uses the same sync amplitude as NTSC, so its recovered white is higher. */
+    const int peak = grey_at(110);
+    CHECK(abs(white - (pal ? 249 : 239)) <= 3 && peak >= 252 && peak > white,
+          "%s: 100 IRE %d, 110 IRE %d", pal ? "PAL" : "NTSC", white, peak);
+#else
+    CHECK(white >= 250, "%s: 100 IRE %d", pal ? "PAL" : "NTSC", white);
+#endif
 }
 
 /* A flat colour at phase noise `sigma`: the spread of R - B and of G over single pixels, the mean of R - B, and the

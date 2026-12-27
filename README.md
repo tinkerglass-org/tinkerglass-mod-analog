@@ -70,6 +70,14 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
 | `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The signal does not say which it is. The picture starts again a second or two after it changes. |
+| `preserve_hue` | off | **Preserve weak colour** reduces both colour components together so small signals keep their hue. Experimental. Requires Calm weak picture and a weak signal. |
+| `reduce_rainbows` | off | **Reduce rainbows (NTSC)** averages opposing colours on adjacent lines with fine brightness detail. Experimental. Bypassed on PAL and while weak-picture filtering is active. Turn it off if narrow coloured edges lose detail. |
+| `saturation` | 100 | Colour strength, 0–150%. Zero gives monochrome. |
+| `contrast` | 100 | Contrast around mid-grey, 80–120%. High values can clip detail. |
+| `shadows`, `highlights` | 0 | Adjust dark and bright detail separately, −16 to +16 video levels. Zero retains the existing N3 highlight curve. |
+| `black_level` | 0 | Pull a greyish black down to true black, 0 to 32 video levels. FPV cameras' black often sits 10–15 levels above it, which gives a milky, washed-out picture. |
+| `midtones` | 0% | Darken (negative) or brighten the middle greys, −20% to +20%, keeping black and white. Negative tames a too-white picture. |
+| `colour_shift` | 0 | **Colour alignment** moves colour horizontally by −4 to +4 source pixels. On a sharp coloured edge, move left (negative) if colour sits too far right. Leave at zero for an aligned camera. |
 | `click_filter` | Phase impulses | White and black dots of a weak signal. `Single samples`: a sample of frequency far outside both neighbours is replaced by their mean. `Phase impulses`: a sample of phase thrown off and back goes midway (about 2.5 dB better on recordings, see [FM-CLICKS.md](FM-CLICKS.md)). `Off`. A `1` or `0` saved before these choices counts as the default. Applies at once. |
 | `channel_filter` | on | All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. Applies at once. |
 | `steady_black` | on | Each line takes the black level and the sync height learnt from clean lines instead of its own back porch's: fewer bright and dark stripes on a weak link and no dark band after a Wi-Fi burst. Applies at once. |
@@ -139,6 +147,9 @@ The measurements in the other chapters are the Goggles 3's.
   that died, and the next picture after a service that did.
 - **Menu.** DJI's UI has no More menu on the N3. The tinkerglass console is the first row of the main menu (middle button), so where
   this file says More > tinkerglass, it is **tinkerglass** there.
+- **Picture.** Brightness above 220 of 255 goes through a soft knee (slope 37/64): white at 100 IRE shows at 240 and 255 is
+  reached at about 110 IRE, so a camera's over-white sky and lights keep some detail instead of clipping. The Goggles 3 are
+  unchanged.
 - **2.4 GHz.** DJI's module stays on: how to put it to sleep is not known here. Keep the goggles some metres from a 2.4 GHz
   transmitter's antenna and check the link before take-off.
 
