@@ -25,13 +25,37 @@ static inline int32_t fir(const int16_t *x)
 #include <arm_neon.h>
 static inline int16x8_t fir8(const int16_t *x)
 {
-    /* SQRDMLAH would save the adds, but it is ARMv8.1 and the build targets ARMv8.0 */
+    /* ARMv8.0 path for cores without SQRDMLAH. */
     int16x8_t y = vqrdmulhq_n_s16(vld1q_s16(x), TAP[0]);
     y = vqaddq_s16(y, vqrdmulhq_n_s16(vhaddq_s16(vld1q_s16(x - 1), vld1q_s16(x + 1)), TAP[1]));
     y = vqaddq_s16(y, vqrdmulhq_n_s16(vhaddq_s16(vld1q_s16(x - 2), vld1q_s16(x + 2)), TAP[2]));
     y = vqaddq_s16(y, vqrdmulhq_n_s16(vhaddq_s16(vld1q_s16(x - 3), vld1q_s16(x + 3)), TAP[3]));
     return y;
 }
+
+#if defined(__ANDROID__) && defined(__clang__)
+#include <sys/auxv.h>
+#include <asm/hwcap.h>
+/* SQRDMLAH adds each rounded product with saturation. No side tap
+ * is -32768, so the product cannot saturate before addition. Keep
+ * the order of the three saturating adds even at the input rails. */
+__attribute__((target("v8.1a")))
+static inline int16x8_t fir8_rdm(const int16_t *x)
+{
+    int16x8_t y = vqrdmulhq_n_s16(vld1q_s16(x), TAP[0]);
+    for (int j = 1; j < 4; j++)
+        y = vqrdmlahq_s16(y, vhaddq_s16(vld1q_s16(x - j), vld1q_s16(x + j)), vdupq_n_s16(TAP[j]));
+    return y;
+}
+
+__attribute__((target("v8.1a")))
+static int phase_rdm(const int16_t *xi, const int16_t *xq, int k, int to, const uint8_t *lut, uint8_t *ph)
+{
+    for (; k + 16 <= to; k += 16)
+        phase16(fir8_rdm(xi+k), fir8_rdm(xq+k), fir8_rdm(xi+k+8), fir8_rdm(xq+k+8), lut, ph+k);
+    return k;
+}
+#endif
 #endif
 
 void iqlp_phase_part(iqlp_t *s, int from, int to, const uint8_t *lut, uint8_t *ph)
@@ -55,6 +79,16 @@ void iqlp_late_part(const iqlp_t *s, int from, int to, int late, const uint8_t *
     const int16_t *xi = s->i + IQLP_HIST - 3 - late, *xq = s->q + IQLP_HIST - 3 - late;
     int k = from;
 #if defined(__aarch64__) && !defined(CVBS_NO_NEON)
+#if defined(__ANDROID__) && defined(__clang__)
+    static int rdm;
+    int available = __atomic_load_n(&rdm, __ATOMIC_RELAXED);
+    if (!available) {
+        available = getauxval(AT_HWCAP) & HWCAP_ASIMDRDM ? 1 : -1;
+        __atomic_store_n(&rdm, available, __ATOMIC_RELAXED);
+    }
+    if (available > 0) k = phase_rdm(xi, xq, k, to, lut, ph);
+    else
+#endif
     for (; k + 16 <= to; k += 16) phase16(fir8(xi + k), fir8(xq + k), fir8(xi + k + 8), fir8(xq + k + 8), lut, ph + k);
 #endif
     for (; k < to; k++) ph[k] = phase_of(fir(xi + k), fir(xq + k), lut);

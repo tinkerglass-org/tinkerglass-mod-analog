@@ -30,23 +30,40 @@ static inline __attribute__((unused)) uint8_t tap4(int a, int b, int c, int d, c
 /* Each table is an array of its own: LD1 of four registers, and the LDP the compiler makes of neighbouring Q loads,
  * are slow on in-order cores (llvm-mca's A55 model: 8 and 6 cycles against 4 for single loads) */
 #define GROUPS_MAX (PIC_W / GROUP)
-typedef struct { int16_t base[GROUPS_MAX]; uint8_t idx[4][GROUPS_MAX][GROUP], w[4][GROUPS_MAX][GROUP]; } group_t;
+/* At 9:4 every ninth group uses the same taps, 64 input pixels farther
+ * along. At 8:5 (Small) every group repeats, 10 pixels farther along.
+ * Clamp indices in the two end groups instead of padding every line. */
+enum { PHASES = 9, TABLES = PHASES + 2 };
+_Static_assert(PIC_W * 4 == FIELD_W * PHASES && GROUPS_MAX % (2 * PHASES) == 0, "4:3 horizontal phases");
+_Static_assert(PIC_SMALL_W * 5 == FIELD_W * 8 && PIC_SMALL_W % (2 * GROUP) == 0, "Small horizontal phases");
+typedef struct {
+    int phases, step;
+    int16_t base[GROUPS_MAX];
+    uint8_t phase[GROUPS_MAX];
+    _Alignas(16) uint8_t idx[4][TABLES][GROUP], w[4][TABLES][GROUP];
+} group_t;
 static group_t g_luma, g_chroma;
 
 #define PAD 16          /* edge pixels repeated on both sides of a line */
 
 static void build_groups(group_t *g, int out, int in) {
-    for (int i = 0; i < out / GROUP; i++)
+    g->phases = out * 5 == in * 8 ? 1 : PHASES;
+    g->step = GROUP * g->phases * in / out;
+    for (int i = 0; i < out / GROUP; i++) {
+        const int phase = i == 0 ? PHASES : i == out / GROUP - 1 ? PHASES + 1 : i % g->phases;
+        g->phase[i] = (uint8_t)phase;
         for (int k = 0; k < GROUP; k++) {
             double x = (i * GROUP + k + 0.5) * in / out - 0.5;
             int x0 = (int)floor(x);
-            if (!k) g->base[i] = (int16_t)(x0 - 1);
+            if (!k) g->base[i] = (int16_t)(x0 < 1 ? 0 : x0 - 1 > in - GROUP ? in - GROUP : x0 - 1);
             taps_t t = cubic(x - x0);
             for (int j = 0; j < 4; j++) {
-                g->idx[j][i][k] = (uint8_t)(x0 - 1 + j - g->base[i]);
-                g->w[j][i][k] = t.w[j];
+                const int u = x0 - 1 + j;
+                g->idx[j][phase][k] = (uint8_t)((u < 0 ? 0 : u >= in ? in - 1 : u) - g->base[i]);
+                g->w[j][phase][k] = t.w[j];
             }
         }
+    }
 }
 
 /* The loops over a row are built once for each width, as a constant */
@@ -58,7 +75,6 @@ static int g_width = PIC_W, g_height = PIC_H;
 _Static_assert(PIC_WIDE == 3 * FIELD_W && FIELD_W / 2 % 16 == 0, "across3");
 /* Native 2x is two pixels for one: exact horizontal pixel doubling */
 _Static_assert(PIC_2X_W == 2 * FIELD_W && FIELD_W / 2 % 16 == 0, "across2");
-_Static_assert(PIC_SMALL_W / 2 % GROUP == 0 && PIC_SMALL_W <= PIC_W, "the tables hold Small");
 static taps_t g_third[2];               /* a third before the pixel, a third after it */
 
 void picture_init(int width, int height) {
@@ -88,62 +104,78 @@ static inline uint8x16_t filter16w(uint8x16_t a, uint8x16_t b, uint8x16_t c, uin
     hi = vqsubq_u16(hi, vmlal_high_u8(vmull_high_u8(a, w0), d, w3));
     return vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7);
 }
-#endif
 
-/* Two lines through the same tables (luma two lines, or a line's Cb and Cr): their eight table loads are shared, and the
- * second line's filter fills the first one's multiply latency, on which these in-order cores otherwise wait
- * (llvm-mca's A55 model: 41 cycles a group for one line alone, 27 a line for two) */
-static void across2(const uint8_t *src0, const uint8_t *src1, int in, uint8_t *dst0, uint8_t *dst1, const group_t *g, int groups) {
-    uint8_t line0[FIELD_W + 2 * PAD], line1[FIELD_W + 2 * PAD];
-    pad(line0, src0, in);
-    pad(line1, src1, in);
-    for (int i = 0; i < groups; i++) {
-        const uint8_t *s0 = line0 + PAD + g->base[i], *s1 = line1 + PAD + g->base[i];
-#ifdef __ARM_NEON
-        const uint8x16_t v0 = vld1q_u8(s0), v1 = vld1q_u8(s1);
-        const uint8x16_t i0 = vld1q_u8(g->idx[0][i]), i1 = vld1q_u8(g->idx[1][i]), i2 = vld1q_u8(g->idx[2][i]), i3 = vld1q_u8(g->idx[3][i]);
-        const uint8x16_t w0 = vld1q_u8(g->w[0][i]), w1 = vld1q_u8(g->w[1][i]), w2 = vld1q_u8(g->w[2][i]), w3 = vld1q_u8(g->w[3][i]);
-        vst1q_u8(dst0 + i * GROUP, filter16w(vqtbl1q_u8(v0, i0), vqtbl1q_u8(v0, i1), vqtbl1q_u8(v0, i2), vqtbl1q_u8(v0, i3), w0, w1, w2, w3));
-        vst1q_u8(dst1 + i * GROUP, filter16w(vqtbl1q_u8(v1, i0), vqtbl1q_u8(v1, i1), vqtbl1q_u8(v1, i2), vqtbl1q_u8(v1, i3), w0, w1, w2, w3));
-#else
-        for (int k = 0; k < GROUP; k++) {
-            const uint8_t w[4] = { g->w[0][i][k], g->w[1][i][k], g->w[2][i][k], g->w[3][i][k] };
-            dst0[i * GROUP + k] = tap4(s0[g->idx[0][i][k]], s0[g->idx[1][i][k]], s0[g->idx[2][i][k]], s0[g->idx[3][i][k]], w);
-            dst1[i * GROUP + k] = tap4(s1[g->idx[0][i][k]], s1[g->idx[1][i][k]], s1[g->idx[2][i][k]], s1[g->idx[3][i][k]], w);
-        }
-#endif
+/* Share one set of indices and weights between independent filters on
+ * two lines, and across repeats of the same phase within each line. */
+static inline void phase_pairs(const uint8_t *src0, const uint8_t *src1, uint8_t *dst0, uint8_t *dst1,
+                               const group_t *g, int first, int groups) {
+    const int i = g->phase[first];
+    const uint8x16_t i0 = vld1q_u8(g->idx[0][i]), i1 = vld1q_u8(g->idx[1][i]);
+    const uint8x16_t i2 = vld1q_u8(g->idx[2][i]), i3 = vld1q_u8(g->idx[3][i]);
+    const uint8x16_t w0 = vld1q_u8(g->w[0][i]), w1 = vld1q_u8(g->w[1][i]);
+    const uint8x16_t w2 = vld1q_u8(g->w[2][i]), w3 = vld1q_u8(g->w[3][i]);
+    for (int n = first, x = g->base[first]; n < groups; n += g->phases, x += g->step) {
+        const uint8x16_t v0 = vld1q_u8(src0 + x), v1 = vld1q_u8(src1 + x);
+        vst1q_u8(dst0 + n * GROUP, filter16w(vqtbl1q_u8(v0, i0), vqtbl1q_u8(v0, i1), vqtbl1q_u8(v0, i2), vqtbl1q_u8(v0, i3), w0, w1, w2, w3));
+        vst1q_u8(dst1 + n * GROUP, filter16w(vqtbl1q_u8(v1, i0), vqtbl1q_u8(v1, i1), vqtbl1q_u8(v1, i2), vqtbl1q_u8(v1, i3), w0, w1, w2, w3));
     }
 }
-
-/* One line: two groups at a time, for the same reason (36 cycles a group) */
-static void across(const uint8_t *src, int in, uint8_t *dst, const group_t *g, int groups) {
-    uint8_t line[FIELD_W + 2 * PAD];
-    pad(line, src, in);
-    int i = 0;
-#ifdef __ARM_NEON
-    for (; i + 2 <= groups; i += 2) {
-        const uint8x16_t v0 = vld1q_u8(line + PAD + g->base[i]), v1 = vld1q_u8(line + PAD + g->base[i + 1]);
-        const uint8x16_t a0 = vqtbl1q_u8(v0, vld1q_u8(g->idx[0][i])), b0 = vqtbl1q_u8(v0, vld1q_u8(g->idx[1][i]));
-        const uint8x16_t c0 = vqtbl1q_u8(v0, vld1q_u8(g->idx[2][i])), d0 = vqtbl1q_u8(v0, vld1q_u8(g->idx[3][i]));
-        const uint8x16_t a1 = vqtbl1q_u8(v1, vld1q_u8(g->idx[0][i + 1])), b1 = vqtbl1q_u8(v1, vld1q_u8(g->idx[1][i + 1]));
-        const uint8x16_t c1 = vqtbl1q_u8(v1, vld1q_u8(g->idx[2][i + 1])), d1 = vqtbl1q_u8(v1, vld1q_u8(g->idx[3][i + 1]));
-        vst1q_u8(dst + i * GROUP, filter16w(a0, b0, c0, d0, vld1q_u8(g->w[0][i]), vld1q_u8(g->w[1][i]), vld1q_u8(g->w[2][i]), vld1q_u8(g->w[3][i])));
-        vst1q_u8(dst + (i + 1) * GROUP, filter16w(a1, b1, c1, d1, vld1q_u8(g->w[0][i + 1]), vld1q_u8(g->w[1][i + 1]), vld1q_u8(g->w[2][i + 1]), vld1q_u8(g->w[3][i + 1])));
-    }
 #endif
-    for (; i < groups; i++) {
-        const uint8_t *s = line + PAD + g->base[i];
+
+/* Pair two luma lines or a single line's Cb and Cr. Both use the
+ * same indices and weights, with independent multiply chains. */
+static void across2(const uint8_t *src0, const uint8_t *src1, uint8_t *dst0, uint8_t *dst1, const group_t *g, int groups) {
 #ifdef __ARM_NEON
-        const uint8x16_t v = vld1q_u8(s);
-        vst1q_u8(dst + i * GROUP, filter16w(vqtbl1q_u8(v, vld1q_u8(g->idx[0][i])), vqtbl1q_u8(v, vld1q_u8(g->idx[1][i])), vqtbl1q_u8(v, vld1q_u8(g->idx[2][i])),
-                                            vqtbl1q_u8(v, vld1q_u8(g->idx[3][i])), vld1q_u8(g->w[0][i]), vld1q_u8(g->w[1][i]), vld1q_u8(g->w[2][i]), vld1q_u8(g->w[3][i])));
+    phase_pairs(src0, src1, dst0, dst1, g, 0, 1);
+    for (int first = 1; first <= g->phases; first++)
+        phase_pairs(src0, src1, dst0, dst1, g, first, groups - 1);
+    phase_pairs(src0, src1, dst0, dst1, g, groups - 1, groups);
 #else
+    for (int n = 0; n < groups; n++) {
+        const int i = g->phase[n];
+        const uint8_t *s0 = src0 + g->base[n], *s1 = src1 + g->base[n];
         for (int k = 0; k < GROUP; k++) {
             const uint8_t w[4] = { g->w[0][i][k], g->w[1][i][k], g->w[2][i][k], g->w[3][i][k] };
-            dst[i * GROUP + k] = tap4(s[g->idx[0][i][k]], s[g->idx[1][i][k]], s[g->idx[2][i][k]], s[g->idx[3][i][k]], w);
+            dst0[n * GROUP + k] = tap4(s0[g->idx[0][i][k]], s0[g->idx[1][i][k]], s0[g->idx[2][i][k]], s0[g->idx[3][i][k]], w);
+            dst1[n * GROUP + k] = tap4(s1[g->idx[0][i][k]], s1[g->idx[1][i][k]], s1[g->idx[2][i][k]], s1[g->idx[3][i][k]], w);
         }
-#endif
     }
+#endif
+}
+
+#ifdef __ARM_NEON
+static inline void edge_group(const uint8_t *src, uint8_t *dst, const group_t *g, int n) {
+    const int i = g->phase[n];
+    const uint8x16_t v = vld1q_u8(src + g->base[n]);
+    const uint8x16_t a = vqtbl1q_u8(v, vld1q_u8(g->idx[0][i])), b = vqtbl1q_u8(v, vld1q_u8(g->idx[1][i]));
+    const uint8x16_t c = vqtbl1q_u8(v, vld1q_u8(g->idx[2][i])), d = vqtbl1q_u8(v, vld1q_u8(g->idx[3][i]));
+    vst1q_u8(dst + n * GROUP, filter16w(a, b, c, d, vld1q_u8(g->w[0][i]), vld1q_u8(g->w[1][i]),
+                                      vld1q_u8(g->w[2][i]), vld1q_u8(g->w[3][i])));
+}
+#endif
+
+/* The two halves of one luma line start on the same phase. Handle their
+ * first and last groups separately as only the real ends are clamped. */
+static void across(const uint8_t *src, uint8_t *dst, int groups) {
+    const group_t *g = &g_luma;
+#ifdef __ARM_NEON
+    const int half = groups / 2;
+    for (int first = 1; first <= g->phases; first++)
+        phase_pairs(src, src + FIELD_W / 2, dst, dst + half * GROUP, g, first, half - 1);
+    edge_group(src, dst, g, 0);
+    edge_group(src, dst, g, half - 1);
+    edge_group(src, dst, g, half);
+    edge_group(src, dst, g, groups - 1);
+#else
+    for (int n = 0; n < groups; n++) {
+        const int i = g->phase[n];
+        const uint8_t *s = src + g->base[n];
+        for (int k = 0; k < GROUP; k++) {
+            const uint8_t w[4] = { g->w[0][i][k], g->w[1][i][k], g->w[2][i][k], g->w[3][i][k] };
+            dst[n * GROUP + k] = tap4(s[g->idx[0][i][k]], s[g->idx[1][i][k]], s[g->idx[2][i][k]], s[g->idx[3][i][k]], w);
+        }
+    }
+#endif
 }
 
 #ifdef __ARM_NEON
@@ -306,8 +338,8 @@ PER_WIDTH void line_across(scaler_t *s, const field_t *f, int l, int width) {
         across3(f->y[l], FIELD_W, s->across[i]);
         for (int p = 0; p < 2; p++) across3(f->c[p][l], FIELD_W / 2, s->across_c[p][i]);
     } else {
-        across(f->y[l], FIELD_W, s->across[i], &g_luma, width / GROUP);
-        across2(f->c[0][l], f->c[1][l], FIELD_W / 2, s->across_c[0][i], s->across_c[1][i], &g_chroma, width / 2 / GROUP);
+        across(f->y[l], s->across[i], width / GROUP);
+        across2(f->c[0][l], f->c[1][l], s->across_c[0][i], s->across_c[1][i], &g_chroma, width / 2 / GROUP);
     }
     s->ring[i] = (int16_t)l;
 }
@@ -320,10 +352,10 @@ PER_WIDTH void lines_across(scaler_t *s, const field_t *f, int line0, int line1,
             l++;
             continue;
         }
-        across2(f->y[l], f->y[l + 1], FIELD_W, s->across[l % RING], s->across[(l + 1) % RING], &g_luma, width / GROUP);
+        across2(f->y[l], f->y[l + 1], s->across[l % RING], s->across[(l + 1) % RING], &g_luma, width / GROUP);
         for (const int e = l + 2; l < e; l++) {
             const int i = l % RING;
-            across2(f->c[0][l], f->c[1][l], FIELD_W / 2, s->across_c[0][i], s->across_c[1][i], &g_chroma, width / 2 / GROUP);
+            across2(f->c[0][l], f->c[1][l], s->across_c[0][i], s->across_c[1][i], &g_chroma, width / 2 / GROUP);
             s->ring[i] = (int16_t)l;
             find_text(s, l, width);
         }
@@ -781,7 +813,7 @@ int parity_next(parity_t *p, float frac) {
 /* Mixes the line with what was shown of it a frame ago, the more the more alike over 5 pixels. reach8: 8 x the
  * mean difference from which on nothing is mixed; the weight rises to CALM_MAX in the same share of it at every reach,
  * so a noisier picture mixes the same differences relative to its noise. */
-static void calm(uint8_t *p, uint8_t *old, int n, int reach8) {
+static void calm(uint8_t *restrict p, uint8_t *restrict old, int n, int reach8) {
     int x = 0;
     const int slope = (CALM_REACH * 8 * 4 * 128) / reach8;     /* w << 7 per unit of reach8 - m; reach8 * slope <= 49152 */
 #ifdef __ARM_NEON
@@ -793,12 +825,18 @@ static void calm(uint8_t *p, uint8_t *old, int n, int reach8) {
     uint8x16_t pv = vld1q_u8(p), ov = vld1q_u8(old);
     int16x8_t c0 = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(ov), vget_low_u8(pv)));
     int16x8_t c1 = vreinterpretq_s16_u16(vsubl_high_u8(ov, pv));
-    int16x8_t l = vdupq_laneq_s16(c0, 0);
-#define CALM8(l, c, r, pb, out) do { \
-        const int16x8_t m_ = vabsq_s16(vaddq_s16(vshlq_n_s16(vaddq_s16(c, vaddq_s16(vextq_s16(l, c, 7), vextq_s16(c, r, 1))), 1), \
-                                                 vaddq_s16(vextq_s16(l, c, 6), vextq_s16(c, r, 2)))); \
+    /* [1 2 2 2 1] factors into adjacent pairs twice, then a pair two
+     * apart. Carry the preceding vector of [1 2 1] sums across batches. */
+    const int16x8_t left = vshlq_n_s16(vdupq_laneq_s16(c0, 0), 1);
+    int16x8_t pair = vaddq_s16(c0, vextq_s16(c0, c1, 1));
+    int16x8_t tri = vaddq_s16(left, vextq_s16(left, pair, 1));
+#define CALM8(c, r, rr, out) do { \
+        const int16x8_t next_ = vaddq_s16(r, vextq_s16(r, rr, 1)); \
+        const int16x8_t tri_ = vaddq_s16(pair, vextq_s16(pair, next_, 1)); \
+        const int16x8_t m_ = vabsq_s16(vaddq_s16(tri_, vextq_s16(tri, tri_, 6))); \
+        pair = next_; tri = tri_; \
         const uint16x8_t w_ = vminq_u16(vmulq_u16(vqsubq_u16(reach, vreinterpretq_u16_s16(m_)), sl), top); \
-        out = vaddw_u8(vreinterpretq_u16_s16(vqrdmulhq_s16(c, vreinterpretq_s16_u16(w_))), pb); } while (0)
+        out = vreinterpretq_u16_s16(vqrdmulhq_s16(c, vreinterpretq_s16_u16(w_))); } while (0)
     for (;; x += 32) {
         const uint8x16_t pb = vld1q_u8(p16 + x), ob = vld1q_u8(o16 + x);
         const int16x8_t d0 = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(ob), vget_low_u8(pb)));
@@ -813,16 +851,18 @@ static void calm(uint8_t *p, uint8_t *old, int n, int reach8) {
             r1 = vreinterpretq_s16_u16(vsubl_high_u8(on, pn));
         } else r0 = r1 = vdupq_laneq_s16(d1, 7);
         uint16x8_t o0, o1, o2, o3;
-        CALM8(l, c0, c1, vget_low_u8(pv), o0);
-        CALM8(c0, c1, d0, vget_high_u8(pv), o1);
-        CALM8(c1, d0, d1, vget_low_u8(pb), o2);
-        CALM8(d0, d1, r0, vget_high_u8(pb), o3);
-        const uint8x16_t oa = vqmovun_high_s16(vqmovun_s16(vreinterpretq_s16_u16(o0)), vreinterpretq_s16_u16(o1));
-        const uint8x16_t oz = vqmovun_high_s16(vqmovun_s16(vreinterpretq_s16_u16(o2)), vreinterpretq_s16_u16(o3));
+        CALM8(c0, c1, d0, o0);
+        CALM8(c1, d0, d1, o1);
+        CALM8(d0, d1, r0, o2);
+        CALM8(d1, r0, r1, o3);
+        /* p plus its rounded step toward old lies between them. Addition
+         * of the low bytes is therefore exact, including negative steps. */
+        const uint8x16_t oa = vaddq_u8(pv, vmovn_high_u16(vmovn_u16(o0), o1));
+        const uint8x16_t oz = vaddq_u8(pb, vmovn_high_u16(vmovn_u16(o2), o3));
         vst1q_u8(p + x, oa); vst1q_u8(p + x + 16, oz);
         vst1q_u8(old + x, oa); vst1q_u8(old + x + 16, oz);
         if (last) break;
-        l = d1; c0 = r0; c1 = r1; pv = pn;
+        c0 = r0; c1 = r1; pv = pn;
     }
 #undef CALM8
 #else
@@ -849,31 +889,93 @@ static void calm(uint8_t *p, uint8_t *old, int n, int reach8) {
  * stroke of a far-deviating VTX, not a click, and a line mostly marked is snow: both are left alone. */
 #define SPARK_T 20
 #define SPARK_LINE_MOST 25      /* % of a line's pixels marked */
+#ifndef __ARM_NEON
 static inline int mn(int a, int b) { return a < b ? a : b; }
 static inline int mx(int a, int b) { return a > b ? a : b; }
+#else
+/* Isolated FM spikes generally mark a cluster of five neighbouring pixels.
+ * Scan only the 16-pixel spans containing a fresh mark. Select replacements
+ * with the original two-sided test and rounded middle-pair mean. */
+static inline uint8x16_t spark_group(uint8_t *dst, const uint8_t *ap, const uint8_t *pp,
+                                    const uint8_t *up, const uint8_t *dp, unsigned marks) {
+    const uint8x16_t a = vld1q_u8(ap), p = vld1q_u8(pp), u = vld1q_u8(up), d = vld1q_u8(dp), v = vld1q_u8(dst);
+    const uint8x16_t lo = vminq_u8(a, p), hi = vmaxq_u8(a, p), l = vminq_u8(u, d), h = vmaxq_u8(u, d);
+    const uint8x16_t t = vdupq_n_u8(SPARK_T);
+    const uint8x16_t high = vcgtq_u8(v, vqaddq_u8(vmaxq_u8(hi, h), t));
+    const uint8x16_t low = vcltq_u8(v, vqsubq_u8(vminq_u8(lo, l), t));
+    const uint8x16_t bytes = vcombine_u8(vdup_n_u8((uint8_t)marks), vdup_n_u8((uint8_t)(marks >> 8)));
+    const uint8x16_t bit = vreinterpretq_u8_u64(vdupq_n_u64(UINT64_C(0x8040201008040201)));
+    const uint8x16_t use = vandq_u8(vtstq_u8(bytes, bit), vorrq_u8(high, low));
+    const uint8x16_t middle = vrhaddq_u8(vmaxq_u8(lo, l), vminq_u8(hi, h));
+    vst1q_u8(dst, vbslq_u8(use, middle, v));
+    return use;
+}
+
+static inline void spark_colour(uint8_t *dst, const uint8_t *ap, const uint8_t *pp,
+                                const uint8_t *up, const uint8_t *dp, uint8x8_t mask) {
+    const uint8x8_t a = vld1_u8(ap), p = vld1_u8(pp), u = vld1_u8(up), d = vld1_u8(dp), v = vld1_u8(dst);
+    const uint8x8_t lo = vmin_u8(a, p), hi = vmax_u8(a, p), l = vmin_u8(u, d), h = vmax_u8(u, d);
+    const uint8x8_t t = vdup_n_u8(SPARK_T / 2);
+    const uint8x8_t high = vcgt_u8(v, vqadd_u8(vmax_u8(hi, h), t));
+    const uint8x8_t low = vclt_u8(v, vqsub_u8(vmin_u8(lo, l), t));
+    const uint8x8_t use = vand_u8(mask, vorr_u8(high, low));
+    const uint8x8_t middle = vrhadd_u8(vmax_u8(lo, l), vmin_u8(hi, h));
+    vst1_u8(dst, vbsl_u8(use, middle, v));
+}
+#endif
+
 static void spark_line(calm_t *m, field_t *f, int k, int l) {
+    if (l == 0 || l + 1 >= f->h || m->seen[0] < 2 || m->seen[1] < 2) return;
     const uint8_t *mk = f->click[l], *was = m->click[k][l];
+#ifdef __ARM_NEON
+    _Static_assert(FIELD_W == 640, "five vectors of click marks");
+    uint8x16_t counts = vcntq_u8(vld1q_u8(mk));
+    for (int b = 16; b < FIELD_W / 8; b += 16) counts = vaddq_u8(counts, vcntq_u8(vld1q_u8(mk+b)));
+    const int marked = vaddlvq_u8(counts);
+#else
     int marked = 0;
     for (int b = 0; b < FIELD_W / 8; b++) marked += __builtin_popcount(mk[b]);
-    if (!marked || marked * 100 > FIELD_W * SPARK_LINE_MOST || l == 0 || l + 1 >= f->h || m->seen[0] < 2 || m->seen[1] < 2) return;
+#endif
+    if (!marked || marked * 100 > FIELD_W * SPARK_LINE_MOST) return;
+    /* Use the kept chroma of the line above. Its display copy may
+     * already have passed through field_tone. */
     const uint8_t *a = m->above, *p = m->y[k][l], *u = m->y[!k][k ? l : l - 1], *dn = m->y[!k][k ? l + 1 : l];
     uint8_t *y = f->y[l];
-    for (int b = 0; b < FIELD_W / 8; b++) {
-        const unsigned bits = mk[b] & ~was[b];
-        if (!bits) continue;
-        for (int j = 0; j < 8; j++) if (bits >> j & 1) {
-            const int x = 8 * b + j, A = a[x], P = p[x], U = u[x], D = dn[x], V = y[x];
+    for (int b = 0; b < FIELD_W / 8; b += 8) {
+        uint64_t bits, prior;
+        memcpy(&bits, mk + b, 8);
+        memcpy(&prior, was + b, 8);
+        bits &= ~prior;
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        bits = __builtin_bswap64(bits);
+#endif
+#ifdef __ARM_NEON
+        while (bits) {
+            const int shift = __builtin_ctzll(bits) & ~15;
+            const int x = 8 * b + shift;
+            const uint8x16_t changed = spark_group(y+x, a+x, p+x, u+x, dn+x, (unsigned)(bits >> shift));
+            bits &= ~(UINT64_C(0xffff) << shift);
+            /* Chroma is only considered when the even luma pixel changed. */
+            const uint8x8_t mask = vget_low_u8(vuzp1q_u8(changed, changed));
+            if (!vget_lane_u64(vreinterpret_u64_u8(mask), 0)) continue;
+            const int z = x / 2;
+            for (int c = 0; c < 2; ++c)
+                spark_colour(f->c[c][l]+z, m->c[k][c][l-1]+z, m->c[k][c][l]+z,
+                             m->c[!k][c][k ? l : l-1]+z, m->c[!k][c][k ? l+1 : l]+z, mask);
+        }
+#else
+        for (; bits; bits &= bits - 1) {
+            const int x = 8 * b + __builtin_ctzll(bits), A = a[x], P = p[x], U = u[x], D = dn[x], V = y[x];
             if (V <= mx(mx(A, P), mx(U, D)) + SPARK_T && V >= mn(mn(A, P), mn(U, D)) - SPARK_T) continue;
             y[x] = (uint8_t)((mx(mn(A, P), mn(U, D)) + mn(mx(A, P), mx(U, D)) + 1) >> 1);
             if (x & 1) continue;
-            /* the colour the same way, if it stands out too. The line before's is the one kept of it: the field's own is the
-             * same, but may have been through field_tone by now */
-            for (int c = 0; c < 2; c++) {
+            for (int c = 0; c < 2; c++) {       /* the colour the same way, if it stands out too */
                 const int cx = x >> 1, cA = m->c[k][c][l - 1][cx], cP = m->c[k][c][l][cx], cU = m->c[!k][c][k ? l : l - 1][cx], cD = m->c[!k][c][k ? l + 1 : l][cx], cV = f->c[c][l][cx];
                 if (cV > mx(mx(cA, cP), mx(cU, cD)) + SPARK_T / 2 || cV < mn(mn(cA, cP), mn(cU, cD)) - SPARK_T / 2)
                     f->c[c][l][cx] = (uint8_t)((mx(mn(cA, cP), mn(cU, cD)) + mn(mx(cA, cP), mx(cU, cD)) + 1) >> 1);
             }
         }
+#endif
     }
 }
 
