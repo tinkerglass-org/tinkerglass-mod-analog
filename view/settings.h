@@ -20,6 +20,7 @@ typedef struct {
     int temporal;       /* mix still parts of the picture with the frame before (field_calm) */
     int flywheel;       /* line and field flywheel (fm_cvbs_demod's flywheel) */
     int hold_lost;      /* lines with nothing of the picture left show the frame before's (field_calm) */
+    int rfkill_2g4_gfsk; /* DJI's 2.4 GHz module is switched off (gfsk.h) */
     int cp_offload;     /* four antennas: run MRC on Sparrow2 CP core (IQP_F_CP_OFFLOAD) */
     /* the reception HUD (hud.c), g3_analog_hud.h's G3H_* values */
     int hud_side, hud_vpos, hud_size;

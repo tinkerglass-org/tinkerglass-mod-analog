@@ -137,7 +137,7 @@ static int lease_take(void) {
         char line[64];
         memset(line, ' ', sizeof line);
         /* the joystick pushed up is ours while the UI shows nothing that takes the buttons: the quick bar (quickkey.c) */
-        int n = snprintf(line, sizeof line, "%d alpha=255 keys=%d", (int)getpid(), TG_KEY_UP_CODE);
+        int n = snprintf(line, sizeof line, "%d alpha=255 keys=%d,%d", (int)getpid(), TG_KEY_UP_CODE, TG_MOTION_UP_CODE);
         line[n] = ' '; line[sizeof line - 1] = '\n';
         if (ftruncate(fd, 0) < 0 || pwrite(fd, line, sizeof line, 0) < 0) { close(fd); return -1; }
         for (int i = 0; i < 50; i++) {

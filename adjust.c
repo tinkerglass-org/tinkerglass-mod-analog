@@ -94,8 +94,19 @@ void adjust_page(tg_ui *ui)
     adjust_draw(ui, &g_set, focus, note);
     tg_ui_present(ui);
     for (;;) {
-        const int k = tg_ui_key(ui, g_saving ? 50 : 250);
+        int k = tg_ui_key(ui, g_saving ? 50 : 250);
         const int64_t now = tgc_mono_ms();
+        if (k == TG_UI_POINT || k == TG_UI_CLICK) {    /* point: focus; click: the tile's key; beside the bar: Back */
+            const tg_ui_target t = tg_ui_hit(ui);
+            const int click = k == TG_UI_CLICK, tile = t.index % 10;
+            last = now;
+            k = TG_UI_NONE;
+            if (t.zone != TG_UI_CUSTOM) { if (click) k = TG_UI_BACK; }
+            else if (t.index != AD_HIT_BG) {
+                if (focus != tile) { focus = tile; adjust_draw(ui, &g_set, focus, note); tg_ui_present(ui); }
+                if (click) k = tile == AD_RESET ? TG_UI_OK : t.index >= AD_HIT_DOWN ? TG_UI_DOWN : TG_UI_UP;
+            }
+        }
         if (k == TG_UI_BACK || k == TG_UI_EXIT) break;
         int changed = 0, draw = k != TG_UI_NONE;
         switch (k) {

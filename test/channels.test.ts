@@ -156,6 +156,15 @@ const LAST_B3 = "mode=0\nlocked=1\nband=B\nchannel=2\nfreq_mhz=5771\nscan_bands=
 // Navigate from R5 (col 4) to Search tab: 5x LEFT enters rail, 2x DOWN selects Search, OK enters Search content
 const TO_SEARCH_FROM_R5 = "LEFT,LEFT,LEFT,LEFT,LEFT,DOWN,DOWN,OK";
 
+test("the pointer: a click tunes a matrix cell, switches tabs and bands, and beside the card is Back", () => {
+  const tuned = (keys: string) => { const r = root({ scan: SCAN }); run(r, keys); return cmd(r); };
+  // row B, column 3; the pane's content starts at 690,221
+  assert.equal(tuned("POINT@986:691,CLICK@986:691"), "set-mode analog band B ch 3 freq 5771\n");
+  // the Detected tab (the rail's second), then its first row
+  assert.match(tuned("CLICK@500:350,CLICK@1100:300"), /^set-mode analog band R ch 5 freq 5806\n$/);
+  assert.equal(tuned("CLICK@5:5,OK"), "");
+});
+
 test("OK on open tunes the remembered channel immediately without scanning", () => {
   const r = root({ status: STATUS(), scan: null });
   run(r, "OK");   // starts directly on R5 in the Matrix

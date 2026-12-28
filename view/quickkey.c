@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -72,28 +73,50 @@ static void open_bar(void)
         fprintf(stderr, "quickkey: no launch request (%s)\n", strerror(errno));
 }
 
+/* The RC Motion 3's joystick: its input device exists only while the controller is connected */
+static int motion_open(void)
+{
+    for (int i = 0; i < 32; i++) {
+        char path[64], name[64] = "";
+        snprintf(path, sizeof path, TG_PATH_INPUT_DIR "/event%d", i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        if (ioctl(fd, EVIOCGNAME(sizeof name - 1), name) >= 0 && !strcmp(name, TG_MOTION_WHEEL_DEV)) return fd;
+        close(fd);
+    }
+    return -1;
+}
+
 static void *watch(void *arg)
 {
     (void)arg;
     char dev[64];
-    snprintf(dev, sizeof dev, "/dev/input/%s", TG_KEY_UP_DEV);
-    int fd = open(dev, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) { fprintf(stderr, "quickkey: %s: %s\n", dev, strerror(errno)); return NULL; }
-    long long last = 0;
+    snprintf(dev, sizeof dev, TG_PATH_INPUT_DIR "/%s", TG_KEY_UP_DEV);
+    struct pollfd p[2] = { { open(dev, O_RDONLY | O_NONBLOCK | O_CLOEXEC), POLLIN, 0 }, { -1, POLLIN, 0 } };
+    if (p[0].fd < 0) fprintf(stderr, "quickkey: %s: %s\n", dev, strerror(errno));
+    static const int up[2] = { TG_KEY_UP_CODE, TG_MOTION_UP_CODE };
+    long long last = 0, scanned = -1000;
     while (g_run) {
-        struct pollfd p = { fd, POLLIN, 0 };
-        if (poll(&p, 1, 200) <= 0) continue;
-        struct input_event ev[16];
-        ssize_t n = read(fd, ev, sizeof ev);
-        for (ssize_t i = 0; i < n / (ssize_t)sizeof ev[0]; i++) {
-            if (ev[i].type != EV_KEY || ev[i].code != TG_KEY_UP_CODE || ev[i].value != 1) continue;
-            long long now = mono_ms();
-            if (now - last < AGAIN_MS || buttons_taken()) continue;
-            last = now;
-            open_bar();
+        if (p[1].fd < 0 && mono_ms() - scanned >= 1000) {
+            p[1].fd = motion_open();
+            scanned = mono_ms();
+        }
+        if (poll(p, 2, 200) <= 0) continue;
+        for (int d = 0; d < 2; d++) {
+            if (p[d].revents & (POLLERR | POLLHUP | POLLNVAL)) { close(p[d].fd); p[d].fd = -1; continue; }
+            if (!(p[d].revents & POLLIN)) continue;
+            struct input_event ev[16];
+            ssize_t n = read(p[d].fd, ev, sizeof ev);
+            for (ssize_t i = 0; i < n / (ssize_t)sizeof ev[0]; i++) {
+                if (ev[i].type != EV_KEY || ev[i].code != up[d] || ev[i].value != 1) continue;
+                long long now = mono_ms();
+                if (now - last < AGAIN_MS || buttons_taken()) continue;
+                last = now;
+                open_bar();
+            }
         }
     }
-    close(fd);
+    for (int d = 0; d < 2; d++) if (p[d].fd >= 0) close(p[d].fd);
     return NULL;
 }
 

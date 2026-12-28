@@ -1,6 +1,6 @@
 {
   "schema": 3,
-  "sdk": "^1.5.0",
+  "sdk": "^1.10.0",
   "id": "analog",
   "name": "Analog FPV",
   "version": "0.9.0",
@@ -49,7 +49,7 @@
   "maturity": "stable",
   "capabilities": [
     "restarts the goggles' O4 radio with a small receive program in its RAM while analog is on, and with DJI's firmware afterwards",
-    "switches off the goggles' 2.4 GHz link to DJI's remotes while analog is on (Goggles 3)",
+    "switches off the goggles' 2.4 GHz link to DJI's remotes while analog is on (Goggles 3, unless 2.4 GHz RF kill is off)",
     "adds an ANALOG row to the stock Select Aircraft menu",
     "records what the goggles show with their own recorder while analog is on, also when another mod asks for it",
     "sets DJI's recorder to the camera's frame rate for each analog recording and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
@@ -271,6 +271,13 @@
       "default": false,
       "live": true,
       "help": "Off by default: the channel matrix opens right away on your last channel so you can tune immediately or pick any channel. When on, opening in analog mode searches automatically if the last scan is old or found no video (never over a live picture)."
+    },
+    "rfkill_2g4_gfsk": {
+      "type": "bool",
+      "label": "2.4 GHz RF kill",
+      "default": true,
+      "live": true,
+      "help": "Goggles 3: switches off the 2.4 GHz link to DJI's remotes while analog is on. Off: the link stays, as an RC Motion 3 needs. Its module transmits, with or without a remote; what that does to analog reception is not measured."
     },
     "cp_offload": {
       "type": "bool",

@@ -269,6 +269,8 @@ static int search_on_open(int enabled, const conf_t *c, int picture, int armed, 
 enum { TAB_MATRIX = 0, TAB_DETECTED = 1, TAB_SEARCH = 2, NTABS = 3 };
 enum { SRCH_ONE_SHOT = 0, SRCH_LIVE = 1, SRCH_SCOPE = 2, SRCH_ITEMS = 3 };
 enum { SPEC_STATE_STARTING = 0, SPEC_STATE_LIVE = 1, SPEC_STATE_STALE = 2, SPEC_STATE_FAILED = 3 };
+/* pointer target ids of what the pane does not draw itself */
+enum { HIT_LAST = 1, HIT_PAGE, HIT_CELL = 100 /* + row * 8 + col */, HIT_BAR = 200 /* + slot */ };
 
 typedef struct {
     const char *note;
@@ -363,6 +365,7 @@ static void draw_matrix_content(tg_ui *ui, const conf_t *c, const scan_t *sc, co
     const int has_last = c->mode || c->locked;
     const int top0_sel = focused && v->mat_row == -1 && v->mat_top == 0;
     tg_ui_rect(ui, PX, ay, w1, ah, 14, top0_sel ? C_PANE_SEL : C_PANE_ROW);
+    tg_ui_target_add(ui, PX, ay, w1, ah, HIT_LAST);
     tg_ui_outline(ui, PX, ay, w1, ah, 14, top0_sel ? 2 : 1, top0_sel ? C_ACCENT : C_LINE);
     if (top0_sel) tg_ui_rect(ui, PX + 2, ay + 10, 4, ah - 20, 2, C_ACCENT);
     if (has_last) {
@@ -387,6 +390,7 @@ static void draw_matrix_content(tg_ui *ui, const conf_t *c, const scan_t *sc, co
     /* 2. Top-right: Band Page Switcher (Main 5 / More 5) */
     const int top1_sel = focused && v->mat_row == -1 && v->mat_top == 1;
     tg_ui_rect(ui, x2, ay, w2, ah, 14, top1_sel ? C_PANE_SEL : C_PANE_ROW);
+    tg_ui_target_add(ui, x2, ay, w2, ah, HIT_PAGE);
     tg_ui_outline(ui, x2, ay, w2, ah, 14, top1_sel ? 2 : 1, top1_sel ? C_ACCENT : C_LINE);
     tg_ui_text(ui, TG_FONT_STRONG, x2 + 16, ay + 10, "‹", v->page == 1 || top1_sel ? C_ACCENT : C_MUTED);
     const char *bscope = v->page == 0 ? "Main 5" : "More 5";
@@ -429,6 +433,7 @@ static void draw_matrix_content(tg_ui *ui, const conf_t *c, const scan_t *sc, co
             uint32_t bg = !ok ? C_PANE_DIM : sel ? C_PANE_SEL : hit ? C_HIT_BG : C_PANE_ROW;
             uint32_t bd = !ok ? 0x14ffffffu : sel ? C_ACCENT : hit ? C_HIT_EDGE : last ? TG_UI_DOT_BLUE : C_LINE;
             tg_ui_rect(ui, cx, ry, cw, ch, 12, bg);
+            if (ok) tg_ui_target_add(ui, cx, ry, cw, ch, HIT_CELL + r * 8 + col);
             tg_ui_outline(ui, cx, ry, cw, ch, 12, sel ? 3 : (last && ok) ? 2 : 1, bd);
             if (sel) tg_ui_rect(ui, cx + 2, ry + 10, 4, ch - 20, 2, C_ACCENT);
 
@@ -630,6 +635,7 @@ static void draw_spectrum_content(tg_ui *ui, const view_t *v)
 
         for (int i = 0; i < n; i++) {
             const int x = start_x + i * slot_w + gap_x / 2;
+            tg_ui_target_add(ui, start_x + i * slot_w, py0, slot_w, py1 - py0, HIT_BAR + i);
             if (i == sel) {
                 tg_ui_rect(ui, x - 2, py0 + 2, bar_w + 4, (py1 - py0) - 4, 4, C_PANE_SEL);
                 tg_ui_outline(ui, x - 2, py0 + 2, bar_w + 4, (py1 - py0) - 4, 4, 2, C_ACCENT);
@@ -733,6 +739,35 @@ static void draw_spectrum_content(tg_ui *ui, const view_t *v)
             }
         }
     }
+}
+
+/* ---- the pointer ------------------------------------------------------- */
+
+/* Point: the cursor goes there. Click: the same, then OK; off the card it is Back. Every other key passes. */
+static int pointer_key(const tg_ui *ui, const list_t *l, view_t *v, int k)
+{
+    if (k != TG_UI_POINT && k != TG_UI_CLICK) return k;
+    const tg_ui_target t = tg_ui_hit(ui);
+    const int click = k == TG_UI_CLICK;
+    if (t.zone == TG_UI_NOWHERE) return click ? TG_UI_BACK : TG_UI_NONE;
+    if (t.zone == TG_UI_TAB) {
+        if (click && !v->live_spec) { v->tab = t.index; v->focus = 0; }
+        return TG_UI_NONE;
+    }
+    if (t.zone == TG_UI_ITEM) {
+        if (v->tab == TAB_DETECTED) v->det_sel = t.index - 1;      /* item 0 is the header */
+        else if (v->tab == TAB_SEARCH && t.index < SRCH_ITEMS) v->srch_sel = t.index;
+        else return TG_UI_NONE;
+        if (v->tab == TAB_DETECTED && (v->det_sel < 0 || v->det_sel > l->n)) { v->det_sel = 0; return TG_UI_NONE; }
+    } else if (t.zone == TG_UI_CUSTOM) {
+        if (t.index >= HIT_BAR) v->spec_sel = t.index - HIT_BAR;
+        else if (t.index >= HIT_CELL) { v->mat_row = (t.index - HIT_CELL) / 8; v->mat_col = (t.index - HIT_CELL) % 8; }
+        else { v->mat_row = -1; v->mat_top = t.index == HIT_PAGE; }
+    } else {
+        return TG_UI_NONE;
+    }
+    v->focus = 1;
+    return click ? TG_UI_OK : TG_UI_NONE;
 }
 
 static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc, const list_t *l, const view_t *v)
@@ -850,6 +885,7 @@ static int wait_search(tg_ui *ui, const char *scan_p, const conf_t *c, const sca
             draw(ui, c, sc, l, v);
         }
         int k = tg_ui_key(ui, 200);
+        if (k == TG_UI_CLICK && tg_ui_hit(ui).zone == TG_UI_NOWHERE) k = TG_UI_BACK;
         if (k == TG_UI_EXIT || k == TG_UI_BACK) { v->searching = -1; return -1; }
         struct stat now;
         if (stat(scan_p, &now) == 0 &&
@@ -984,7 +1020,7 @@ static int run_live_spectrum(tg_ui *ui, analog_spec_rx_t *rx, const char *dir, c
 
     int rc = -1;
     for (;;) {
-        const int k = tg_ui_key(ui, 100);
+        const int k = pointer_key(ui, l, v, tg_ui_key(ui, 100));
         const int64_t now_ms = tgc_mono_ms();
         int dirty = 0;
         if (k == TG_UI_EXIT) { rc = -1; break; }
@@ -1101,6 +1137,7 @@ int main(int argc, char **argv)
     clear_the_plane(dir, status_p);
     tg_ui *ui = tg_ui_open_popup("analog");
     if (!ui) return 1;
+    tg_ui_pointer(ui, 1);
 
     conf_t c;
     long n = tgc_read(conf_p, text, sizeof text);
@@ -1168,7 +1205,9 @@ int main(int argc, char **argv)
 
     while (!declined) {
         draw(ui, &c, &sc, &list, &v);
-        int k = tg_ui_key(ui, -1);
+        const int key = tg_ui_key(ui, -1);
+        int k = pointer_key(ui, &list, &v, key);
+        if (k == TG_UI_NONE && key == TG_UI_POINT) continue;   /* a moving hand leaves the note up */
         v.note = NULL;
         v.failed = 0;
         if (k == TG_UI_EXIT || k == TG_UI_BACK) break;

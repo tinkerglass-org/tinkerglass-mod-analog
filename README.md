@@ -31,7 +31,7 @@ transmitter, on the bench and in flight. What was validated and what was not is 
 ### Quick bar
 
 Over the analog picture, push the joystick **up**: a bar opens at the foot of the screen, where DJI's camera
-settings open over an O4 picture.
+settings open over an O4 picture. The bar and its Picture page take the console theme's colours.
 
 | Tile | |
 |---|---|
@@ -47,6 +47,11 @@ amber. OK on Band or Channel tunes it; Back closes without tuning, and so does 1
 channels the radio takes (5470 to 5969 MHz) are offered: band X, L1-4, D1-3, U1-7 and H8 are skipped.
 In DJI's menus and panels the joystick stays theirs: the picture's process (`view/quickkey.c`) claims the key
 through core.display's lease, which keeps it from the UI only while the UI shows nothing that takes the buttons.
+
+An RC Motion 3 works too (on the Goggles 3 with **2.4 GHz RF kill** off, see [Safety](#safety)): its joystick up opens the bar, and in the bar, its pages and the channel list the
+joystick and wheel move, the trigger or wheel click is OK, and its Back button is Back. Its pointer selects what it
+is over and the trigger clicks it: channels, tabs, rows and tiles; on a value tile the upper half is Up and the lower
+half Down (the quick bar's Band and Channel: on the arrows); a click beside the card or bar is Back.
 
 | | |
 |---|---|
@@ -374,7 +379,8 @@ ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that i
 
 - **The mod only receives.** The hook has no command to transmit and refuses writes to the transmitter's registers.
   Whether DJI's firmware sends anything by itself while it searches for an aircraft was not measured.
-- **The 2.4 GHz link to DJI's remotes is off while analog is on**, on the Goggles 3 only ([view/gfsk.c](view/gfsk.c)). It is a module of its
+- **The 2.4 GHz link to DJI's remotes is off while analog is on**, on the Goggles 3 only ([view/gfsk.c](view/gfsk.c)), unless the
+  setting **2.4 GHz RF kill** (`rfkill_2g4_gfsk`, on by default) is off (for an RC Motion 3 during analog; applies at once, tried on the Goggles 3). It is a module of its
   own that hops over its channels without a remote too. Its DJI service is stopped and the module put to sleep the way
   DJI leaves it with the goggles off: its radio off, its clock on. The goggles have no clock of their own and take the
   time from this one at the next start. A module that does not answer is held in reset instead (answers still queued

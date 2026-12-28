@@ -242,7 +242,9 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     want_t want = { .what = W_NOTHING }, now = want;
     pid_t child = 0;
     int fails = 0, rc = 0, paused = 0, taken, unfit = 0;         /* unfit: the last load failed */
-    int hushed = 0;                     /* DJI's 2.4 GHz module was asked to be quiet, once */
+    int hushed;                         /* DJI's 2.4 GHz module: 1 asked to be quiet, 0 on, -1 as a killed service left it */
+    int64_t looked = 0;                 /* at the setting that keeps it on */
+    analog_settings_t link;
     int live_had_list = 0, live_lost = 0;
     /* spent: since its load the radio streamed 20 MHz, or gave a search nothing. A 10 MHz stream then gets no samples
      * until the radio is loaded again. */
@@ -264,6 +266,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     taken = same_boot();                /* by a service that was killed: its child may still be there */
     if (!taken) unlink(F.radio);
     spent = taken;                      /* how a killed service's child streamed is not known */
+    hushed = taken ? -1 : 0;
 
     while (!*stop) {
         log_cap(STDERR_FILENO, TG_LIMIT_LOG_BYTES);
@@ -310,7 +313,17 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             live_lost = 0;
             since = mono_ms();
         }
-        if (!hushed && SERVICE_UP_MS() >= TG_GFSK_UP_MS) {
+        if (!looked || mono_ms() - looked >= 1000) {
+            looked = mono_ms();
+            settings_read(SERVICE_SETTINGS, &link);
+        }
+        if (!link.rfkill_2g4_gfsk) {
+            if (hushed) {
+                gfsk_back();
+                hushed = 0;
+                say("the 2.4 GHz module is kept on");
+            }
+        } else if (hushed != 1 && SERVICE_UP_MS() >= TG_GFSK_UP_MS) {
             hushed = 1;
             say(gfsk_quiet() == 0 ? "the 2.4 GHz module is quiet" : "the 2.4 GHz module stays on");
         }

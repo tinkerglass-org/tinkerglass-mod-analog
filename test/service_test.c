@@ -536,6 +536,29 @@ static void module_comes_back_for_an_armed_aircraft(void) {
     g_arms = g_linked = g_load_fails = 0;
     gone("flying"); gone("radio");
 }
+static void settings_text(const char *t) { FILE *f = fopen(g_settings, "w"); fputs(t, f); fclose(f); }
+static void module_is_kept_on_by_the_setting(void) {
+    settings_text("rfkill_2g4_gfsk=0\n");
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    usleep(60000);
+    CHECK(!g_quiets);
+    settings_text("rfkill_2g4_gfsk=1\n");          /* live, both ways */
+    CHECK(quiet_comes());
+    settings_text("rfkill_2g4_gfsk=0\n");
+    for (int i = 0; i < 400 && g_quiet; i++) usleep(5000);
+    CHECK(!g_quiet);
+    end();
+    char b[64];
+    get("/proc/sys/kernel/random/boot_id", b, sizeof b);
+    file("radio", b);                               /* a killed service's, its module still quiet */
+    g_quiet = 1;
+    start(R5, "good");
+    for (int i = 0; i < 400 && g_quiet; i++) usleep(5000);
+    CHECK(!g_quiet && !g_quiets);
+    end();
+    unlink(g_settings);
+}
 static void module_that_stays_is_no_reason_to_stop(void) {
     g_quiet_fails = 1;
     start(R5, "good");
@@ -563,6 +586,7 @@ int main(int argc, char **argv) {
     narrow_after_wide_gets_a_fresh_radio(); search_without_samples_gets_a_fresh_radio();
     module_is_quiet_while_analog_is_on(); module_is_left_to_the_updater_at_the_start(); module_comes_back_after_a_killed_service();
     module_comes_back_for_an_armed_aircraft(); module_that_stays_is_no_reason_to_stop();
+    module_is_kept_on_by_the_setting();
     CHECK(log_starts > 0 && log_starts == log_stops);
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);
