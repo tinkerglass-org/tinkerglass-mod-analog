@@ -484,7 +484,7 @@ Analog row stays after DJI's rows, with a copy of the first aircraft tile that i
   time too; goggles switched off before any of this start with the old time.
   Measured on a Goggles 3 (01.00.1600) without a transmitter: back on 1.3 to 2.0 s after the set, for about 10 s, the picture
   not restarted, the new time there after a reboot in analog; and a module put to sleep 1 s before analog was not reset, twice.
-  The 60 s and a signal that comes back have host tests only. Leaving analog starts the
+  The 60 s and a signal that comes back have host tests only, and none of this was tried on a Goggles N3. Leaving analog starts the
   service, which wakes the module and sets it up again. After a killed service the next one does; if the modded UI is
   gone as well, a power cycle does. Held in reset, the module was measured silent; asleep, not yet. In the first minute
   after the goggles' start it stays on, as DJI's updater asks it for its version then. During analog a remote has no
