@@ -1,6 +1,7 @@
 # N3 receiver evaluation
 
-What was measured for the Goggles N3 (01.00.0900) and why the port does what it does.
+What was measured for the Goggles N3 and why the port does what it does. The mod runs on 01.00.1500; what was measured on
+01.00.0900 says so and was not measured again.
 
 ## The radio's own DC correction
 
@@ -49,13 +50,15 @@ DJI's firmware receives with two of the four and calibrates only those. The
 other two get noise for their I/Q correction, marked as valid: a mirror image
 as strong as the signal. The hook gives them none at all (2026-12-19).
 
-## The bandwidth
+## The search and the bandwidth
 
-Each of the search's two slots lasts 480 ms; only slot 1 takes a bandwidth,
-slot 0 stays at 10 MHz. The hook changes it while the search is on slot 0 and
-tunes after. 60 channel changes at 20 MHz (2026-12-19): all reached slot 1,
-and 60 ms later all four receivers had the 20 MHz clock.
+Since 01.00.1500 the N3's search is the Goggles 3's: a list of two entries,
+each a channel with its bandwidth, 480 ms an entry. The hook writes the entry
+the search is not on, moves the search's count of milliseconds there, waits
+35 ms and holds it with the Goggles 3's own word. Held any other way the
+stream paused for 6 ms every 2 to 3 s. 24 starts with changing channel and
+bandwidth (2026-12-29): all there, the first frame after 60 to 110 ms, all four
+receivers on. 20 s each at 10 and 20 MHz and 11 minutes at 20 MHz: nothing lost.
 
-Core cycles a sample with small pieces, of 40.6: 5 on the first core, 48 to 55
-on the second for its longest piece. The radio reports its own load: 95 % at
-10 MHz, 96 to 97 % at 20 MHz.
+Core cycles a sample with small pieces, of 40.6: 5 on the first core, 63 to 75
+on the second for its longest piece.

@@ -104,7 +104,7 @@ int main(int argc, char **argv)
         CHECK((int)LOOP[6] + (int)(one >> 5 & 0x7ffff) * 4 == WAIT_AT - 4, "type 1 goes to it");
         CHECK(WAIT_DJI >> 26 == 0x25 && WAIT_NOT == 0xd503201fu, "a BL and a NOP");
         const int32_t to = WAIT_AT + ((int32_t)(WAIT_DJI << 6) >> 6) * 4;
-        CHECK(to == (TG_PANEL_FIXED ? 0x6810 : 0x3230), "the wait's entry in the library's PLT");
+        CHECK(to == (TG_PANEL_OWN_MODE ? 0x6810 : 0x3230), "the wait's entry in the library's PLT");
     }
 
     CHECK(capture_full(1) == CAPTURE_LATER && capture_full(0) == CAPTURE_LATER, "no media service: later");

@@ -482,7 +482,8 @@ static void no_signal(const char *status, char *out, size_t n)
  * left, in case it never does. */
 static int g_coming;
 
-/* Another mod's request file, consumed; anything but "on" and "off" asks nothing */
+/* The request file of another mod or of the picture (view/quickkey.c), consumed; anything but "on", "off" and "toggle" asks
+ * nothing */
 static int rec_request(void)
 {
     char v[8];
@@ -490,7 +491,14 @@ static int rec_request(void)
     if (rename(g_rec, g_rec_taken)) return REC_ASK_NONE;
     const long n = read_file(g_rec_taken, v, sizeof v);
     remove(g_rec_taken);        /* a directory too: it would stop the next one */
+    if (n == 6 && !memcmp(v, "toggle", 6)) return record_active() ? REC_ASK_STOP : REC_ASK_START;
     return n == 2 && !memcmp(v, "on", 2) ? REC_ASK_START : n == 3 && !memcmp(v, "off", 3) ? REC_ASK_STOP : REC_ASK_NONE;
+}
+
+static int auto_rec(void)
+{
+    char v[8];
+    return H->cfg_get(NULL, "auto_rec", v, sizeof v) > 0 && v[0] == '1';
 }
 
 static void stock_ui_step(void)
@@ -507,6 +515,7 @@ static void stock_ui_step(void)
     if (g_coming > 0) g_coming--;
     stock_ui_set(on || g_coming > 0, connecting, battery, msg);
     record_request(rec_request());
+    record_auto(on && auto_rec(), have ? status : NULL);
     record_step(on, have ? status : NULL);
     power_watch_step(on, have ? status : "");
 }
@@ -629,8 +638,7 @@ int analog_entry_start(const tg_host *host)
     power_watch_start(H, g_dir);
     char files[200];
     H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files);
-    if (TG_PATHS_VIEW_BIN[0] == '/') snprintf(g_view, sizeof g_view, "%s", TG_PATHS_VIEW_BIN);
-    else snprintf(g_view, sizeof g_view, "%s/%s", files, TG_PATHS_VIEW_BIN);
+    snprintf(g_view, sizeof g_view, "%s/%s", files, TG_PATHS_VIEW_BIN);
     snprintf(g_hook, sizeof g_hook, "%s/assets/radio_hook.bin", files);
     snprintf(g_flying, sizeof g_flying, "%s/" FILES_FLYING, g_dir);
     unlink(g_flying);

@@ -1,5 +1,5 @@
 /*
- * stock_ui — DJI's UI while the radio is analog (Goggles 3, fw 01.00.1600, and Goggles N3, fw 01.00.0900).
+ * stock_ui — DJI's UI while the radio is analog (Goggles 3, fw 01.00.1600, and Goggles N3, fw 01.00.1500).
  *
  * The UI only knows O4. Without it, it says that it connects and that this
  * failed, shows an aircraft battery of 0.0V and an empty link, and keeps the
@@ -130,28 +130,10 @@ EXPORT void DuStatusMenuStatusMenuDataSource_onUavType(void *self, void *sender)
     t_title = 0;
 }
 
-#if TG_TUNE_LAYOUT == 2      /* the Goggles N3's UI takes the name when it makes the menu */
-EXPORT void DuStatusMenuStatusMenuDataSource_Init(void *self, void *arg)
-{
-    REAL(void, DuStatusMenuStatusMenuDataSource_Init, void *, void *);
-    t_title = stock_ui_analog();
-    if (real) real(self, arg);
-    t_title = 0;
-}
-
-EXPORT void DuStatusMenuStatusMenuDataSource__Init(void *self, void *link, void *arg)
-{
-    REAL(void, DuStatusMenuStatusMenuDataSource__Init, void *, void *, void *);
-    t_title = stock_ui_analog();
-    if (real) real(self, link, arg);
-    t_title = 0;
-}
-#endif
-
 EXPORT void *DuUAVUAV__GetName(void *self)
 {
     REAL(void *, DuUAVUAV__GetName, void *);
-    void *s = t_title && g_new_str ? g_new_str("ANALOG") : NULL;
+    void *s = t_title && g_new_str ? g_new_str("Analog") : NULL;
     return s ? s : real ? real(self) : NULL;
 }
 
@@ -367,12 +349,11 @@ static bg_view g_batt;          /* the goggles' battery */
 
 /* What the UI shows when only the goggles record: the REC sign with the time, in place of the cards.
  * Which time is chosen by a name, one of the UI's string literals. */
-#define REC_OF_GOGGLES 0x5e0            /* after __vmt_DuOSDRecStateGroup */
 static void show_rec(void *indicators, int rec)
 {
     if (!indicators || rec == g_rec || !U.rec_flicker) return;
     g_rec = rec;
-    if (rec) U.rec_flicker(indicators, U.load_str((char *)U.rec_literals + REC_OF_GOGGLES), 0);
+    if (rec) U.rec_flicker(indicators, U.load_str((char *)U.rec_literals + TG_STOCK_MENU_REC_LITERAL), 0);
     else DuOSDRecordIndicators_hideBothRec(indicators);
 }
 

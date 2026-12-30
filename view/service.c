@@ -187,11 +187,11 @@ static void clock_back(void) {
     if (trim_back() == -2) say("the panel's clock could not be put back: it stays as the picture left it");
 }
 
-/* A picture that was killed left the panel's clock as it had it and, in PAL on the Goggles N3, in DJI's 50 Hz mode. A child puts
- * the mode back: DJI's display library belongs in no process that has to go on. */
+/* A picture that was killed left the panel's clock and timing as it had them. Where DJI's mode is known by number, a child puts
+ * it back: DJI's display library belongs in no process that has to go on. */
 static const char *g_self;
 static void panel_back(void) {
-    if (TG_PANEL_FIXED) {
+    if (TG_PANEL_OWN_MODE) {
         const pid_t p = fork();
         if (p == 0) {
             logstamp_child();

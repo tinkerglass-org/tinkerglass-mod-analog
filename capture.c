@@ -1,5 +1,5 @@
 /*
- * capture — DJI's screen capture at the panel's full rate, for a recording (Goggles 3, fw 01.00.1600, and Goggles N3, fw 01.00.0900).
+ * capture — DJI's screen capture at the panel's full rate, for a recording (Goggles 3, fw 01.00.1600, and Goggles N3, fw 01.00.1500).
  *
  * The media service takes every second refresh of the panel unless the O4 stream runs at exactly 60 or 120 frames a
  * second (LiveviewWorkMode::updateRecordParam, with the G3's max_display_fps of 100). Analog has no such stream, so

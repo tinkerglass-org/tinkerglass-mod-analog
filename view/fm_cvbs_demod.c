@@ -1615,6 +1615,102 @@ static void mark_clicks(fm_cvbs_demod_t *d, int y, int si, const int16_t *act, i
     }
 }
 
+/* ====================================================================================
+ * Cross-colour (NTSC only, off unless d->xc_on)
+ * chroma_line's mean with the line before cancels luma detail near the subcarrier only where both lines show the same.
+ * At the ends, corners and slants of an OSD's letters they do not, and the edge is drawn as a rainbow. So where the
+ * luma of the two lines differs, the colour goes over to half of its own low-pass along the line. The idea to go by the
+ * luma's match is fpvDROID's (Auburn), written anew.
+ * ==================================================================================== */
+#define XC_FROM (28 * 64)   /* Q6: a difference between the lines up to this changes nothing ... */
+#define XC_SH   4           /* ... and 32 codes above it takes full effect */
+static void cross_colour(fm_cvbs_demod_t *d, int cn, const int16_t *yb, int yn, const px_cfg_t *pc, int16_t *dr, int16_t *dg, int16_t *db)
+{
+    /* q[2 + j]: the luma's mean over chroma sample j; the chroma band-pass reaches two samples back and one ahead */
+    int16_t q[CVBS_CHROMA_MAX + 16];
+    const int have = d->xc_valid && d->xc_line == d->line_ctr - 1u, dec = d->c_dec;
+    const int nb = yn / dec < cn ? yn / dec : cn;
+    int j = 0;
+#if CVBS_NEON
+    if (dec == 4) {
+        const int16x8_t blank = vdupq_n_s16(pc->blank), sy = vdupq_n_s16((int16_t)pc->sy);
+        for (; j + 8 <= nb; j += 8) {
+            const int16x8x4_t v = vld4q_s16(yb + 4 * j);
+            const int16x8_t m = vrhaddq_s16(vhaddq_s16(v.val[0], v.val[1]), vhaddq_s16(v.val[2], v.val[3]));
+            vst1q_s16(q + 2 + j, vqrdmulhq_n_s16(vqshlq_s16(vqsubq_s16(m, blank), sy), pc->my));
+        }
+    }
+#endif
+    for (; j < nb; j++) {
+        const int16_t *v = yb + dec * j;
+        const int s = dec / 4;
+        const int32_t m = rhadd16(hadd16(v[0], v[s]), hadd16(v[2 * s], v[3 * s]));
+        q[2 + j] = (int16_t)q15mul(qshl16(qsub16(m, pc->blank), pc->sy), pc->my);
+    }
+    q[0] = q[1] = q[2];
+    for (j = nb; j < cn + 8; j++) q[2 + j] = q[1 + nb];
+
+    /* m: half of the colour's triangle [1 2 3 4 3 2 1] / 16. Green is made again from the other two, as in weak_chroma. */
+    int16_t *const pl[2] = { dr, db };
+#if CVBS_NEON
+    if (have) {
+        const int16_t *l = d->xc_luma;
+        int16x8_t e0 = vqabsq_s16(vqsubq_s16(vld1q_s16(q), vld1q_s16(l))), x0[2], b0[2];
+        for (int c = 0; c < 2; c++) { x0[c] = vld1q_s16(pl[c]); b0[c] = vdupq_n_s16(pl[c][0]); }
+        for (int k = 0; k < cn; k += 8) {
+            const int16x8_t e1 = vqabsq_s16(vqsubq_s16(vld1q_s16(q + k + 8), vld1q_s16(l + k + 8)));
+            const int16x8_t m2 = vmaxq_s16(e0, vextq_s16(e0, e1, 1)), n2 = vextq_s16(e1, e1, 1);
+            const int16x8_t m4 = vmaxq_s16(m2, vextq_s16(m2, vmaxq_s16(e1, n2), 2));
+            const int16x8_t g = vmaxq_s16(vqshlq_n_s16(vqsubq_s16(m4, vdupq_n_s16(XC_FROM)), XC_SH), vdupq_n_s16(0));
+            const int on = vmaxvq_s16(g) > 0;
+            int16x8_t y[2];
+            for (int c = 0; c < 2; c++) {
+                const int16x8_t x = x0[c], b = b0[c], a = k + 8 < cn ? vld1q_s16(pl[c] + k + 8) : vdupq_laneq_s16(x, 7);
+                if (on) {
+                    const int16x8_t t3 = vhaddq_s16(vextq_s16(b, x, 5), vextq_s16(x, a, 3)), t2 = vhaddq_s16(vextq_s16(b, x, 6), vextq_s16(x, a, 2));
+                    const int16x8_t t1 = vhaddq_s16(vextq_s16(b, x, 7), vextq_s16(x, a, 1));
+                    const int16x8_t m = vshrq_n_s16(vhaddq_s16(vhaddq_s16(vhaddq_s16(t3, t1), t1), vhaddq_s16(t2, x)), 1);
+                    y[c] = vqaddq_s16(x, vqrdmulhq_s16(vqsubq_s16(m, x), g));
+                    vst1q_s16(pl[c] + k, y[c]);
+                }
+                b0[c] = x; x0[c] = a;
+            }
+            if (on) vst1q_s16(dg + k, vnegq_s16(vqaddq_s16(vqrdmulhq_n_s16(y[1], 6370), vqrdmulhq_n_s16(y[0], 16699))));
+            e0 = e1;
+        }
+    }
+#else
+    if (have) {
+        int16_t e[CVBS_CHROMA_MAX + 8], g[CVBS_CHROMA_MAX];
+        for (int k = 0; k < cn + 3; k++) { const int32_t v = qsub16(q[k], d->xc_luma[k]); e[k] = (int16_t)(v < -32767 ? 32767 : v < 0 ? -v : v); }
+        for (int k = 0; k < cn; k++) {
+            int32_t m = e[k];
+            for (int i = 1; i < 4; i++) if (e[k + i] > m) m = e[k + i];
+            m = qshl16(qsub16(m, XC_FROM), XC_SH);
+            g[k] = (int16_t)(m < 0 ? 0 : m);
+        }
+        for (int c = 0; c < 2; c++) {
+            int16_t t[CVBS_CHROMA_MAX + 6], *x = t + 3;
+            memcpy(x, pl[c], (size_t)cn * sizeof *x);
+            for (int i = 1; i < 4; i++) { x[-i] = x[0]; x[cn - 1 + i] = x[cn - 1]; }
+            for (int k = 0; k < cn; k++) {
+                const int32_t t3 = hadd16(x[k - 3], x[k + 3]), t2 = hadd16(x[k - 2], x[k + 2]), t1 = hadd16(x[k - 1], x[k + 1]);
+                const int32_t m = hadd16(hadd16(hadd16(t3, t1), t1), hadd16(t2, x[k])) >> 1;
+                pl[c][k] = (int16_t)qadd16(x[k], q15mul(qsub16(m, x[k]), g[k]));
+            }
+        }
+        for (int k = 0; k < cn; k += 8) {
+            int on = 0;
+            for (int i = k; i < k + 8; i++) on |= g[i];
+            if (on) for (int i = k; i < k + 8; i++) dg[i] = (int16_t)-qadd16(q15mul(db[i], 6370), q15mul(dr[i], 16699));
+        }
+    }
+#endif
+    memcpy(d->xc_luma, q, (size_t)(cn + 8) * sizeof *q);
+    d->xc_line = d->line_ctr;
+    d->xc_valid = 1;
+}
+
 static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, float frac)
 {
     const int is_pal = (d->detected_std == CVBS_STD_PAL);
@@ -2013,6 +2109,7 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     int16_t dr[CVBS_CHROMA_MAX], dg[CVBS_CHROMA_MAX], db[CVBS_CHROMA_MAX];
     chroma_line(act - d->c_dec, &cc, dr, dg, db);
     if (d->wk) weak_chroma(d, cn, d->line_colour[y] != 0, dr, dg, db);
+    if (d->xc_on && !is_pal && !d->wk) cross_colour(d, cn, yb, yn, &pc, dr, dg, db);
     for (int i = cn; i < cn + 8; i++) dr[i] = dg[i] = db[i] = 0;
     d->pal_prev_line  = d->line_ctr;
     d->pal_prev_valid = 1;
@@ -2322,6 +2419,7 @@ static int half_line_field(fm_cvbs_demod_t *d)
     const int done = d->cur_line > 100;
     if (done) d->frames_completed++;
     d->lines_last_field = (int)(len / 2u);
+    if (d->v_locked) d->phase_changed = 1;
     d->cur_line = since;
     d->vs_frac = half ? 0.75f : 0.25f;                  /* as field_sync() finds it, 14 us into the first broad pulse */
     d->v_len = 0.5f * (float)len;

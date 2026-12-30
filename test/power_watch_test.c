@@ -304,12 +304,13 @@ static void inputs(void)
     g_prox_on = 1;
     begin(PARK);
     desk(130, 0);
-    CHECK(count("proximity away") >= 1, "away read as away");
+    CHECK(count("proximity away") >= 1 || !TG_CAPS_PROXIMITY, "away read as away");
     end();
     g_prox_away = 0;
     begin(PARK);
     desk(130, 0);
-    CHECK(count("power: idle (") == 0 && count("proximity near") >= 1, "near: worn, never IDLE");
+    if (TG_CAPS_PROXIMITY) CHECK(count("power: idle (") == 0 && count("proximity near") >= 1, "near: worn, never IDLE");
+    else CHECK(count("proximity near") == 0 && count("proximity unknown") >= 1, "no sensor: what DJI's getter says does not count");
     end();
     g_prox_on = 0;
 
@@ -347,7 +348,7 @@ static void inputs(void)
     CHECK(requested(), "parked again 1 min after the move");
     g_prox_on = 1;
     desk(1, 0);
-    CHECK(!requested(), "proximity near ends the park");
+    CHECK(requested() == !TG_CAPS_PROXIMITY, "proximity near ends the park, where there is a sensor");
     g_prox_on = 0;
     g_yaw = 0;
     end();
@@ -475,7 +476,7 @@ static void missing_getters(void)
     X.enabled = NULL;
     begin(PARK);
     desk(600, 0);
-    CHECK(g_prox_syms > 0 && g_prox_syms <= SYM_TRIES, "a few lookups, got %d", g_prox_syms);
+    CHECK((g_prox_syms > 0) == TG_CAPS_PROXIMITY && g_prox_syms <= SYM_TRIES, "a few lookups, got %d", g_prox_syms);
     end();
     g_prox_missing = 0;
 }

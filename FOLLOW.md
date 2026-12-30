@@ -1,6 +1,6 @@
 # Following the carrier of a weak signal
 
-What was measured for the setting `weak_recovery` (2026-12-23), off by default: recordings of a Goggles 3 decoded on a PC with
+What was measured for the setting `weak_recovery` (2026-12-23), on by default since 0.10.0: recordings of a Goggles 3 decoded on a PC with
 this mod's own code, a bench test on the goggles, and three short flights with a Goggles 3 and a Goggles N3 (below).
 
 The idea is from fpvDROID by Auburn, written anew from a description of it.

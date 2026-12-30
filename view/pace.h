@@ -23,7 +23,7 @@
 #include <string.h>
 #include "../gen/tg_analog_contract.h"
 
-#define PACE_PIXELS  (TG_PANEL_KHZ / 1e3 * (1 + TG_CLOCK_BASE_PPM * 1e-6))     /* a us, while the panel follows */
+#define PACE_PIXELS  (TG_PANEL_KHZ / 1e3)        /* a us */
 #define PACE_ROWS    1080
 #define PACE_BLANK   TG_PANEL_BLANK                 /* rows from the vertical sync to the first one shown; seen on the panel: right to 0.1 ms */
 #define PACE_H       TG_PANEL_H               /* with blanking: 59.94 Hz */
@@ -68,17 +68,7 @@
 #define PACE_GAP0    280.0              /* us, measured: a start */
 #define PACE_GAP0_SMALL 90.0
 
-/* What the panel runs with: [1] is DJI's 50 Hz mode where its timing is not ours to set (TG_PANEL_FIXED), else the same again */
-typedef struct { double pixels; int h, v, blank; } pace_mode_t;
-#define PACE_PAL_MODE (TG_PANEL_FIXED && TG_PANEL_PAL_MODE)
-static const pace_mode_t PACE_MODE[2] = {
-    { PACE_PIXELS, PACE_H, PACE_V, PACE_BLANK },
-    { PACE_PAL_MODE ? TG_PANEL_PAL_KHZ / 1e3 * (1 + TG_CLOCK_PAL_BASE_PPM * 1e-6) : PACE_PIXELS, PACE_PAL_MODE ? TG_PANEL_PAL_H : PACE_H,
-      PACE_PAL_MODE ? TG_PANEL_PAL_V : PACE_V, PACE_PAL_MODE ? TG_PANEL_PAL_BLANK : PACE_BLANK },
-};
-
 typedef struct {
-    int m, m1;                          /* PACE_MODE: as it runs; as it will be set */
     int h, v;                           /* the panel's timing */
     int rows, y0;                       /* the picture's rows, and where on the panel the first one lies */
     double vsync;                       /* a recent one; 0: none yet */
@@ -105,8 +95,8 @@ typedef struct {
 static inline int pace_pal(const pace_t *p) { return p->field > 18000; }
 /* A row takes this long to come in */
 static inline double pace_in(const pace_t *p) { return (pace_pal(p) ? 288 * 64.0 : 240 * 63.5556) / p->rows; }
-static inline double pace_row(const pace_t *p) { return p->h / PACE_MODE[p->m].pixels; }
-static inline double pace_period(const pace_t *p) { return (double)p->h * p->v / PACE_MODE[p->m].pixels / (1 + p->clock * 1e-6); }
+static inline double pace_row(const pace_t *p) { return p->h / PACE_PIXELS; }
+static inline double pace_period(const pace_t *p) { return (double)p->h * p->v / PACE_PIXELS / (1 + p->clock * 1e-6); }
 
 /* small: the rows come with the radio's small pieces. Only for a clock that follows (set `lock` first): without one the rows drift
  * ahead anyway, and with so near an aim PACE_LATE would let them stay late */
@@ -125,7 +115,7 @@ static inline void pace_vsync(pace_t *p, double t) {
 
 /* Rows from row0 on are written at t: how long until the panel shows them, 0 to a period */
 static inline double pace_wait(const pace_t *p, int row0, double t) {
-    const double T = pace_period(p), w = fmod(p->vsync + (PACE_MODE[p->m].blank + p->y0 + row0) * pace_row(p) - t, T);
+    const double T = pace_period(p), w = fmod(p->vsync + (PACE_BLANK + p->y0 + row0) * pace_row(p) - t, T);
     return w < 0 ? w + T : w;
 }
 
@@ -141,7 +131,6 @@ static inline void pace_timing(const pace_t *p, int *h, int *v) {
     const double want = p->field * PACE_PIXELS * (1 + p->skew) * (p->lock ? 1 : 1 + p->warm + PACE_SLOWER);
     double best = 1e18;
     *h = PACE_H; *v = PACE_V;
-    if (TG_PANEL_FIXED) { *h = PACE_MODE[p->m1].h; *v = PACE_MODE[p->m1].v; return; }
     for (int i = PACE_V_MIN; i <= PACE_V_MAX; i++) {
         /* with a clock that follows, the rows' time counts: what the panel's differs by, the lower rows wait longer */
         for (double k = p->lock ? floor(want / i) : ceil(want / i), n = 0; n < (p->lock ? 2 : 1); n++, k++) {
@@ -155,11 +144,7 @@ static inline void pace_timing(const pace_t *p, int *h, int *v) {
 
 /* How much faster the clock must run for the panel, as it is set, to take as long as the camera's field */
 static inline double pace_fit(const pace_t *p) {
-    return p->field > 0 ? ((double)p->h * p->v / PACE_MODE[p->m].pixels / (p->field * (1 + p->skew)) - 1) * 1e6 : 0;
-}
-/* A panel whose timing cannot be set: can the clock bring the mode it would get to the camera's rate? */
-static inline int pace_reach(const pace_t *p) {
-    return !TG_PANEL_FIXED || fabs((double)PACE_MODE[p->m1].h * PACE_MODE[p->m1].v / PACE_MODE[p->m1].pixels / (p->field * (1 + p->skew)) - 1) * 1e6 <= PACE_TRIM;
+    return p->field > 0 ? ((double)p->h * p->v / PACE_PIXELS / (p->field * (1 + p->skew)) - 1) * 1e6 : 0;
 }
 static inline double pace_bound(double ppm) { return ppm > PACE_TRIM ? PACE_TRIM : ppm < -PACE_TRIM ? -PACE_TRIM : ppm; }
 /* ppm for e us off the aim: gently near it, where a look's scatter is most of what is seen; in haste from further away */
@@ -202,12 +187,11 @@ static inline double pace_clock(pace_t *p) {
 static inline void pace_begin(pace_t *p) {
     p->now = 1e18;
     if (p->set || p->n || p->due) return;       /* the moments of one look, and `at`, belong to one timing */
-    p->m1 = PACE_PAL_MODE && pace_pal(p);
-    if (p->field > 0 && pace_reach(p)) pace_timing(p, &p->h1, &p->v1); else p->h1 = 0;
+    if (p->field > 0) pace_timing(p, &p->h1, &p->v1); else p->h1 = 0;
 }
 static inline double pace_rows(pace_t *p, int row0, double t) {
     const double w = pace_wait(p, row0, t);
-    const double x = p->set ? pace_off(p, w) : (PACE_MODE[p->m1].blank + p->y0 + row0) * (p->h1 / PACE_MODE[p->m1].pixels) - t;
+    const double x = p->set ? pace_off(p, w) : (PACE_BLANK + p->y0 + row0) * (p->h1 / PACE_PIXELS) - t;
     if (x < p->now) p->now = x;
     return w;
 }
@@ -254,7 +238,7 @@ static inline void pace_started(pace_t *p, double missed) {
 
 /* The panel runs with h1 and v1 */
 static inline void pace_set(pace_t *p) {
-    p->h = p->h1; p->v = p->v1; p->m = p->m1;
+    p->h = p->h1; p->v = p->v1;
     p->vsync = 0;
     if (p->lock) p->trim = pace_bound(pace_fit(p) + p->learnt);
     p->set = 1; p->sets++;
@@ -262,11 +246,11 @@ static inline void pace_set(pace_t *p) {
     p->due = p->bad = p->n = p->looks = 0;
 }
 
-/* The panel was set to m, h and v as they were when that began. A camera switched meanwhile (pace_new) needs another timing: it
+/* The panel was set to h and v as they were when that began. A camera switched meanwhile (pace_new) needs another timing: it
  * is as before the first one, with what the panel really runs with. */
-static inline void pace_ran(pace_t *p, int m, int h, int v, int ok, double missed) {
+static inline void pace_ran(pace_t *p, int h, int v, int ok, double missed) {
     const int old = !p->due;
-    p->m1 = m; p->h1 = h; p->v1 = v;
+    p->h1 = h; p->v1 = v;
     pace_set(p);
     if (old) { p->set = p->sets = 0; p->trim = p->clock; }
     else if (ok) pace_started(p, missed);

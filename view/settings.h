@@ -18,8 +18,10 @@ typedef struct {
     int steady_black;   /* each line takes the smoothed blanking level (fm_cvbs_demod's steady_black) */
     int weak_picture;   /* the decoder's bandwidth follows the noise (fm_cvbs_demod's weak_field; no_weak when off) */
     int temporal;       /* mix still parts of the picture with the frame before (field_calm) */
+    int grain;          /* grain out of the level parts of a noisy picture (field_grain) */
     int flywheel;       /* line and field flywheel (fm_cvbs_demod's flywheel) */
     int hold_lost;      /* lines with nothing of the picture left show the frame before's (field_calm) */
+    int cross_colour;   /* NTSC: soften and halve the colour where a line's luma differs from the line before's (cross_colour()) */
     int cp_offload;     /* four antennas: run MRC on Sparrow2 CP core (IQP_F_CP_OFFLOAD) */
     /* the reception HUD (hud.c), g3_analog_hud.h's G3H_* values */
     int hud_side, hud_vpos, hud_size;
@@ -27,5 +29,5 @@ typedef struct {
 
 /* Defaults for what the file does not say, or when there is no file */
 void settings_read(const char *path, analog_settings_t *s);
-void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *follow, int *flywheel, int *hold);
+void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *follow, int *flywheel, int *hold, int *grain);
 #endif

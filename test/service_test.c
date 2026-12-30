@@ -76,9 +76,12 @@ static void file(const char *name, const char *text) { char p[128]; snprintf(p, 
 static int has(const char *name, const char *text) { char p[128], b[512]; snprintf(p, sizeof p, "%s/%s", g_dir, name); return get(p, b, sizeof b) >= 0 && strstr(b, text) != NULL; }
 static void gone(const char *name) { char p[128]; snprintf(p, sizeof p, "%s/%s", g_dir, name); unlink(p); }
 
-/* How often a child put the panel's mode back: where only DJI's modes can be had, and nowhere else */
+#define STR_(x) #x
+#define STR(x) STR_(x)
+#define PARKED_HZ STR(TG_POWER_DDR_HZ) "\n"
+/* How often a child put the panel's mode back: where its number is known, and nowhere else */
 static char g_panel[80];
-static int modes(int n) { struct stat st; return TG_PANEL_FIXED ? stat(g_panel, &st) == 0 && st.st_size == n : access(g_panel, F_OK) != 0; }
+static int modes(int n) { struct stat st; return TG_PANEL_OWN_MODE ? stat(g_panel, &st) == 0 && st.st_size == n : access(g_panel, F_OK) != 0; }
 static pthread_t T; static int g_rc;
 static void *run(void *a) { (void)a; g_rc = service(g_dir, "/proc/self/exe", "hook", &g_quit); return NULL; }
 static void start(const char *cmd, const char *child) {
@@ -863,11 +866,11 @@ static void a_park_lowers_ddr_and_puts_it_back(void) {
     request(1);
     start(R5, "good");
     CHECK(until("analog.status", "state=parked"));
-    CHECK(until_is(SET_FREQ, "2000000000\n") && has(TG_POWER_DDR_SAVED, "4000000000"));
+    CHECK(until_is(SET_FREQ, PARKED_HZ) && has(TG_POWER_DDR_SAVED, "4000000000"));
     request(0);                                         /* released: back before the picture */
     CHECK(until("analog.status", "name=R5") && is(SET_FREQ, "4000000000\n") && !has(TG_POWER_DDR_SAVED, ""));
     request(1);                                         /* a second park lowers it again */
-    CHECK(until_is(SET_FREQ, "2000000000\n"));
+    CHECK(until_is(SET_FREQ, PARKED_HZ));
     file("analog.cmd", "set-mode digital\n");           /* and on the way out */
     pthread_join(T, NULL);
     CHECK(is(SET_FREQ, "4000000000\n") && !has(TG_POWER_DDR_SAVED, "") && g_stocks == 1);
@@ -884,7 +887,7 @@ static void a_crash_while_parked_puts_ddr_back_and_chains(void) {
         struct sigaction old = { .sa_sigaction = on_old_fault, .sa_flags = SA_SIGINFO };
         sigaction(SIGSEGV, &old, NULL);
         start(R5, "good");
-        if (!until_is(SET_FREQ, "2000000000\n")) _exit(1);
+        if (!until_is(SET_FREQ, PARKED_HZ)) _exit(1);
         *(volatile int *)(uintptr_t)16 = 0;
         _exit(2);
     }
@@ -898,7 +901,7 @@ static void a_crash_while_parked_puts_ddr_back_and_chains(void) {
 
 static void a_killed_service_s_ddr_goes_back(void) {
     char boot[64], saved[128];
-    sysfs("2000000000\n");
+    sysfs(PARKED_HZ);
     get("/proc/sys/kernel/random/boot_id", boot, sizeof boot);
     snprintf(saved, sizeof saved, "%.*s\n4000000000\n", (int)strcspn(boot, "\n"), boot);
     file(TG_POWER_DDR_SAVED, saved);

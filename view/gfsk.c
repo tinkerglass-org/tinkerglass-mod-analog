@@ -11,13 +11,6 @@
 #include <unistd.h>
 #include "../gen/tg_analog_contract.h"
 
-#if !TG_CAPS_GFSK
-/* Goggles N3 (contract caps.gfsk = 0): the agent's pins are not verified; leave the 2.4 GHz link alone */
-int gfsk_quiet(void) { return -1; }
-void gfsk_back(void) {}
-int gfsk_agent_runs(void) { return 0; }
-#else
-
 #define AGENT     "dji.gfsk_agent_service"      /* 1 / 0: init starts / stops it */
 #define AGENT_SVC "init.svc.dji_gfsk_agent"
 #define AGENT_MS  500                           /* init kills it outright */
@@ -194,5 +187,3 @@ int gfsk_quiet(void) {
 void gfsk_back(void) {
     if (__system_property_set(AGENT, "1") != 0) fprintf(stderr, "gfsk: its agent cannot be started\n");
 }
-
-#endif /* TG_CAPS_GFSK */

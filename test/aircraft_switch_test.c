@@ -203,9 +203,9 @@ int main(void)
     CHECK(build_ok("ro.build.version.incremental=" TG_STOCK_MENU_BUILD),
           "last line without a newline matches");
     const int g3 = !strcmp(TG_STOCK_MENU_BUILD, "38460");
-    CHECK(g3 || !strcmp(TG_STOCK_MENU_BUILD, "29024"), "a build this was written for");
+    CHECK(g3 || !strcmp(TG_STOCK_MENU_BUILD, "41539"), "a build this was written for");
     CHECK(build_ok("ro.build.version.incremental=38460\n") == g3, "the Goggles 3's 01.00.1600 only there");
-    CHECK(build_ok("ro.build.version.incremental=29024\n") == !g3, "01.00.0900 only on the Goggles N3");
+    CHECK(build_ok("ro.build.version.incremental=41539\n") == !g3, "01.00.1500 only on the Goggles N3");
     CHECK(!build_ok("ro.build.version.incremental=" TG_STOCK_MENU_BUILD "1\n"),
           "a longer build number does not match by prefix");
     CHECK(!build_ok("x.ro.build.version.incremental=" TG_STOCK_MENU_BUILD "\n"),
@@ -221,8 +221,8 @@ int main(void)
     CHECK(n == 3, "two aircraft plus ANALOG");
     CHECK(rows[0].tile == tiles[0] && rows[1].tile == tiles[1],
           "stock tiles are passed through untouched");
-    CHECK(n == 3 && !strcmp(rd(rows[2].tile, 128), "ANALOG"), "row is titled ANALOG");
-    CHECK(n == 3 && !strcmp(rd(rows[2].tile, 136), "ANALOG"),
+    CHECK(n == 3 && !strcmp(rd(rows[2].tile, 128), "Analog"), "row is titled Analog");
+    CHECK(n == 3 && !strcmp(rd(rows[2].tile, 136), "Analog"),
           "row has its own accessibility id");
     CHECK(shared == 1, "title is shared before it is stored in an object");
     CHECK(n == 3 && rd(rows[2].tile, 32) == blank_value,
@@ -336,7 +336,7 @@ int main(void)
     install(&syms);
     tiles[0][144] = 0x16;
     n = build_rows(rows);
-    CHECK(n == 3 && !strcmp(rd(rows[2].tile, 128), "ANALOG"),
+    CHECK(n == 3 && !strcmp(rd(rows[2].tile, 128), "Analog"),
           "a tile of another type is not the template, the next one is");
     tiles[1][144] = 0x16;
     CHECK(build_rows(rows) == 2, "no tile of the expected type -> no row");
@@ -381,7 +381,7 @@ int main(void)
     CHECK(n == 3 && rows[0].tile == tiles[1] && rows[0].index == 1 &&
           rows[1].tile == tiles[2] && rows[1].index == 2,
           "rows the mod below leaves out stay out, the rest keep their table index");
-    CHECK(n == 3 && rows[2].index == 3 && !strcmp(rd(rows[2].tile, 128), "ANALOG"),
+    CHECK(n == 3 && rows[2].index == 3 && !strcmp(rd(rows[2].tile, 128), "Analog"),
           "row 0 left out: ANALOG is built from row 1 and keeps index 3");
     CHECK(told_row == 3, "the selected ANALOG row is told by table index");
     CHECK(wrap_calls > 0, "Size and At go through the wrappers");

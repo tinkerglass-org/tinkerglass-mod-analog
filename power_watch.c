@@ -211,6 +211,9 @@ static int proximity(void)
 {
     static int ticks;
     static int tries;
+    if (!TG_CAPS_PROXIMITY) {
+        return IDLE_PROX_UNKNOWN;
+    }
     if (!X.away && tries < SYM_TRIES && ticks-- <= 0) {
         ticks = SYM_RETRY_TICKS;
         tries++;

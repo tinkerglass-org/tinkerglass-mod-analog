@@ -28,7 +28,7 @@ before(() => {
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
-test("build gate, the ANALOG row, the press, and every refusal", () => {
+test("build gate, the Analog row, the press, and every refusal", () => {
   const r = spawnSync(join(BIN, "aircraft_switch_test"), { encoding: "utf8" });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });

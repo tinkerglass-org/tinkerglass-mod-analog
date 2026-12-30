@@ -1,6 +1,6 @@
 /*
  * analog — the ANALOG row in the stock Select Aircraft menu
- * (Goggles 3, fw 01.00.1600, and Goggles N3, fw 01.00.0900; class map: RE-aircraft-switch.md).
+ * (Goggles 3, fw 01.00.1600, and Goggles N3, fw 01.00.1500; class map: RE-aircraft-switch.md).
  *
  * Select Aircraft is one radio-group item fed by
  * DuStatusMenuUavSwitchItemMenuDataSource: the group asks it for its tiles
@@ -161,7 +161,7 @@ static void *make_tile(void *ds)
         if (t && *(int32_t *)(t + TILE_TYPE) == TILE_TYPE_UAV_SWITCH) stock = t;
     }
     if (!stock) return NULL;
-    void *title = g_ew.new_str("ANALOG");
+    void *title = g_ew.new_str("Analog");
     void *value = g_ew.new_obj(g_ew.value_class, 0);
     void *icon = value && g_ew.set_bitmap ? stock_ui_icon() : NULL;
     if (icon) g_ew.set_bitmap(value, icon);

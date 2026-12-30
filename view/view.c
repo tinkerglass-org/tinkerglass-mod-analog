@@ -42,6 +42,7 @@
 #include "logstamp.h"
 #include "pace.h"
 #include "picture.h"
+#include "grain.h"
 #include "radio.h"
 #include "scan.h"
 #include "screen.h"
@@ -100,20 +101,13 @@ static void pace_now(void) {
     pthread_mutex_lock(&G.mu);
     h = G.p.h1; v = G.p.v1;
     const int lock = G.p.lock;
-    const int m = G.p.m1;
-    const double at = G.p.at, T = h * (double)v / PACE_MODE[m].pixels / (1 + G.p.clock * 1e-6), warm = G.p.warm;
-    double pixels = PACE_MODE[G.p.m].pixels;    /* as it runs before the first try */
+    const double at = G.p.at, T = h * (double)v / PACE_PIXELS / (1 + G.p.clock * 1e-6), warm = G.p.warm;
     pthread_mutex_unlock(&G.mu);
     do {
         int h0, v0;
         screen_timing(&h0, &v0);
-        const double after = fast ? SCREEN_START_FAST : h == h0 && v == v0 ? SCREEN_START : SCREEN_START_NEW, takes = h0 * (double)v0 / pixels + after;
-        ok = screen_stop(h, v, m) == 0;
-        pixels = PACE_MODE[m].pixels;
-        if (TG_PANEL_FIXED && ok) {     /* one of DJI's modes: the clock makes it the camera's rate */
-            trim_base(m ? TG_CLOCK_PAL_BASE_PPM : TG_CLOCK_BASE_PPM);
-            trim_set(G.p.clock);
-        }
+        const double after = fast ? SCREEN_START_FAST : h == h0 && v == v0 ? SCREEN_START : SCREEN_START_NEW, takes = h0 * (double)v0 / PACE_PIXELS + after;
+        ok = screen_stop(h, v) == 0;
         const double soon = (double)now_us() + 300 + takes, start = at + ceil((soon - at) / T) * T - takes;
         for (double d; (d = start - (double)now_us()) > 0;) if (d > 200) usleep((useconds_t)(d - 100));
         ok = screen_start() == 0 && ok;
@@ -123,13 +117,11 @@ static void pace_now(void) {
         ok = ok && n == SYNCS;
         if (ok) missed = pace_missed(at, T, t, n);
         if (!tries) first = missed;
-        fast = pace_same(after + missed, SCREEN_START_FAST, T);         /* the next one is rather of the same kind */
-        if (TG_PANEL_FIXED) {           /* on the way out no more tries: the service waits 0.9 s for the panel to be put back */
-            pthread_mutex_lock(&G.mu); quit = G.quit; pthread_mutex_unlock(&G.mu);
-        }
+        fast = SCREEN_START_FAST && pace_same(after + missed, SCREEN_START_FAST, T);         /* the next one is rather of the same kind */
+        pthread_mutex_lock(&G.mu); quit = G.quit; pthread_mutex_unlock(&G.mu);     /* on the way out no more tries: the service waits 0.9 s */
     } while (++tries < STARTS && ok && !quit && pace_again(missed, tries, lock));
     pthread_mutex_lock(&G.mu);
-    pace_ran(&G.p, m, h, v, ok, missed);
+    pace_ran(&G.p, h, v, ok, missed);
     G.on = ok; G.sets += (unsigned)tries;
     if (!ok) G.p.trim = G.p.clock = 0;
     pthread_mutex_unlock(&G.mu);
@@ -235,6 +227,7 @@ static void *scaler(void *arg) {
     (void)arg;
     static scaler_t s;
     static calm_t calm;
+    static grain_t grain;
     first_in_line(PRIO_WORK);
     for (;;) {
         pthread_mutex_lock(&P.mu);
@@ -275,6 +268,7 @@ static void *scaler(void *arg) {
                 for (int l = lines; l < have || (state == SHOW && rows < g_height);) {
                     const int e = l + 8 < have ? l + 8 : have;
                     field_calm(&calm, f, l, e);
+                    field_grain(&grain, f, l, e);
                     field_tone(&s, &tone, f, l, e);
                     picture_across(&s, f, l, e);
                     l = e;
@@ -378,7 +372,8 @@ static void field_begin(void) {
     K.done = 0;
     /* a new field phase (the decoder's flywheel locked onto one): the votes of the old one say nothing */
     static int v_locked;
-    if (D.v_locked && !v_locked) memset(&V.parity, 0, sizeof V.parity);
+    if (D.phase_changed || (D.v_locked && !v_locked)) memset(&V.parity, 0, sizeof V.parity);
+    D.phase_changed = 0;
     v_locked = D.v_locked;
     const int lower = parity_next(&V.parity, D.vs_frac);
     V.hsync0 = D.hsync_count; V.lines = 0; V.f = NULL;
@@ -1127,8 +1122,9 @@ int main(int argc, char **argv) {
     picture_init(g_width, g_height);
     tone_read();
     fm_cvbs_init(&D, RADIO_RATE, 1);
-    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost);
+    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
     D.no_weak = !set.weak_picture;
+    D.xc_on = set.cross_colour;
     D.late_core = g_calm;
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
@@ -1138,7 +1134,7 @@ int main(int argc, char **argv) {
     pace_init(&G.p, skew_now(&g_skew));
     G.p.lock = g_chase && trim_open() == 0;
     pace_window(&G.p, ((TG_SCREEN_H - g_height) / 2) & ~1, g_height);
-    if ((G.on = g_chase && screen_timing(&h, &v) == 0 && (!TG_PANEL_FIXED || G.p.lock))) { G.p.h = h; G.p.v = v; }
+    if ((G.on = g_chase && screen_timing(&h, &v) == 0)) { G.p.h = h; G.p.v = v; }
     if (pthread_create(&pa, NULL, pacer, NULL) != 0) goto out;
     pacing = 1;
     if (pthread_create(&th, NULL, scaler, NULL) != 0) goto out;
@@ -1215,8 +1211,9 @@ int main(int argc, char **argv) {
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
-                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost);
+                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
                 D.no_weak = !set.weak_picture;
+                D.xc_on = set.cross_colour;
                 D.late_core = g_calm;
             }
             later_call(LATER_READ, settings_fetch);

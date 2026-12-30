@@ -16,6 +16,7 @@ static int pal;
 #define Y1      232
 #define WEAK_SIGMA 0.25   /* rad: weak level about 42, CNR 7 */
 #define WEAK_SUM   0x99d6f94bu
+#define CROSS_SUM  0x0fa5d44cu
 
 static fm_cvbs_demod_t d;
 static uint32_t rng = 0x2468ace1u;
@@ -30,6 +31,8 @@ static double gauss(void) {
  * `chroma` x the burst's amplitude; in PAL, V changes its sign from line to line. */
 static double detail;          /* Hz: upright stripes in place of the colour */
 static double level = 45;      /* IRE: the picture's brightness */
+static int text;               /* slanted white strokes on the grey, as an OSD's */
+static int cross;              /* cross_colour on */
 static int bar;                /* a white bar at the right: a picture dark all over gives the decoder no white to scale by */
 static double composite(double t, double burst, double chroma) {
     const double tf = fmod(t, FIELD), h = fmod(t, LINE), us = h * 1e6, wt = 2 * M_PI * FSC * t;
@@ -39,6 +42,7 @@ static double composite(double t, double burst, double chroma) {
     if (us > 5.6 && us < 7.8) return pal ? 21.4 * burst * (-cos(wt) - v * sin(wt)) / sqrt(2) : -20 * burst * cos(wt);
     if (tf < 20 * LINE || us < 10.5 || us > 62) return 0;
     if (bar && us > 45) return 100;
+    if (text) return fmod(us + 0.09 * floor(tf / LINE), 1.6) < 0.45 ? 100 : 30;
     if (detail > 0) return 45 + 20 * cos(2 * M_PI * detail * h);
     return level + 20 * burst * chroma * (cos(2.2) * cos(wt) - v * sin(2.2) * sin(wt));
 }
@@ -46,6 +50,7 @@ static double composite(double t, double burst, double chroma) {
 /* The picture of the last FIELDS - WARM fields, 80 pixels in the middle of each row averaged */
 static void run(double burst, double chroma, double sigma, int (*px)[240][3]) {
     fm_cvbs_init(&d, 15360000, 1);
+    d.xc_on = cross;
     static uint8_t buf[4096];
     double phase = 0;
     int field = 0;
@@ -152,6 +157,32 @@ static void shadows(void) {
     CHECK(black <= 3 && dark >= black + 6 && dark <= 16 && white >= 250, "%s: %d, %d, %d", pal ? "PAL" : "NTSC", black, dark, white);
 }
 
+/* Slanted white strokes on grey have no colour: the mean of |R - B| that is drawn */
+static double rainbow(int on) {
+    text = 1; cross = on;
+    run(1.0, 0, 0.0, px);
+    text = cross = 0;
+    double sum = 0;
+    for (int y = 100; y < 140; y++)
+        for (int x = 200; x < 440; x++) { const uint32_t p = d.fb[y * CVBS_OUT_W + x]; sum += abs((int)((p >> 16) & 255) - (int)(p & 255)); }
+    return sum / (40 * 240);
+}
+static void text_edges(void) {
+    static uint32_t flat[CVBS_OUT_W * 240];
+    const double off = rainbow(0), on = rainbow(1);
+    printf("%s false colour on slanted strokes: %.1f, with cross_colour %.1f\n", pal ? "PAL" : "NTSC", off, on);
+    if (pal) CHECK(on == off, "%.1f -> %.1f", off, on);
+    else CHECK(off > 10 && on < 0.7 * off, "%.1f -> %.1f", off, on);
+    run(1.0, 1.5, 0.0, px);
+    memcpy(flat, d.fb + Y0 * CVBS_OUT_W, sizeof(uint32_t) * CVBS_OUT_W * (Y1 - Y0));
+    cross = 1;
+    run(1.0, 1.5, 0.0, px);
+    cross = 0;
+int changed = 0;            /* but at the picture's own left and right edge */
+    for (int y = Y0; y < Y1; y++) changed += !!memcmp(flat + (y - Y0) * CVBS_OUT_W + 24, d.fb + y * CVBS_OUT_W + 24, sizeof(uint32_t) * (CVBS_OUT_W - 48));
+    CHECK(!changed, "a flat colour changed in %d rows", changed);
+}
+
 /* A flat colour at phase noise `sigma`: the spread of R - B and of G over single pixels, the mean of R - B, and the
  * highest weak level the decoder took */
 typedef struct { double sd_c, sd_y, mean_c; int wk; } spread_t;
@@ -227,13 +258,42 @@ static void weak_kernel(void) {
     CHECK(sum == WEAK_SUM, "checksum %08x, expected %08x", sum, WEAK_SUM);
 }
 
+static void cross_kernel(void) {
+    static fm_cvbs_demod_t w;
+    static int16_t yb[CVBS_LINE_MAX];
+    int16_t c[3][CVBS_CHROMA_MAX + 8];
+    uint32_t sum = 2166136261u;
+    for (int k = 0; k < 12; k++) {
+        w.c_dec = k < 8 ? 4 : 8;
+        const int cn = 208 - 8 * (k % 3), yn = w.c_dec * cn - 8 * (k % 4) - (k & 1) * 4;
+        const px_cfg_t pc = { .blank = (int16_t)(100 * k), .sy = k % 4, .my = 20000 };
+        for (int line = 0; line < 6; line++) {
+            w.line_ctr = (uint32_t)(k * 8 + line);
+            for (int i = 0; i < yn; i++) {
+                rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                yb[i] = (int16_t)((rng >> 24) < 4 ? (rng & 1 ? 32767 : -32768) : (int)(rng & 1023) + (i / 64 + line) % 5 * 1500);
+            }
+            for (int p = 0; p < 3; p++) for (int i = 0; i < cn; i++) {
+                rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                c[p][i] = (int16_t)((rng >> 24) < 4 ? (rng & 1 ? 32767 : -32768) : (int)(rng & 8191) - 4096);
+            }
+            cross_colour(&w, cn, yb, yn, &pc, c[0], c[1], c[2]);
+            for (int p = 0; p < 3; p++) for (int i = 0; i < cn; i++) sum = (sum ^ (uint16_t)c[p][i]) * 16777619u;
+        }
+    }
+    printf("cross-colour checksum %08x (%s)\n", sum, CVBS_NEON ? "NEON" : "C");
+    CHECK(sum == CROSS_SUM, "checksum %08x, expected %08x", sum, CROSS_SUM);
+}
+
 int main(int argc, char **argv) {
     weak_kernel();
+    cross_kernel();
     if (argc > 1 && !strcmp(argv[1], "kernel")) return fails ? 1 : 0;    /* under qemu: the NEON part only */
     for (pal = 0; pal < 2; pal++) {
         weak_signal();
         colours();
         shadows();
+        text_edges();
         const double s2 = stripes(2e6), s3 = stripes(3e6);
         printf("stripes of 2 MHz come out at %.2f, of 3 MHz at %.2f\n", s2, s3);
         CHECK(s2 > 0.8 && s3 > 0.7, "%s: %.2f, %.2f", pal ? "PAL" : "NTSC", s2, s3);

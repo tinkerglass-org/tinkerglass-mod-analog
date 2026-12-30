@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
-#define WEAK_COLOUR_SUM 0x1c80320du
+#define WEAK_COLOUR_SUM 0x25ed0a45u
 #define CALM_SUM 0x6b3cec33u
 
 static int fails;
@@ -338,6 +338,25 @@ static void weak_colour(void) {
         (void)colour_mean(20, 300, &still[off]);
     }
     CHECK(fabs(still[0] - still[1]) < 0.01, "grey lines held: noise %.1f, with temporal_filter off %.1f", still[0], still[1]);
+    /* Switch off temporal colour processing just as a line tears. */
+    memset(&m, 0, sizeof m);
+    weak_field_of(0, 24, 11, 3, 4, 0, FIELD_W / 2);
+    for (int x = 0; x < 256; x++) {
+        f.c[0][30][x] = (uint8_t)x;
+        f.c[1][30][x] = (uint8_t)(255 - x);
+    }
+    calm_all(&m);
+    uint8_t displayed[2][FIELD_W / 2];
+    for (int p = 0; p < 2; p++) memcpy(displayed[p], f.c[p][30], FIELD_W / 2);
+    for (int i = 0; i < 2; i++) {
+        g_calm = !i;
+        weak_field_of(0, i ? 0 : 31, 13, 0, 0, 0, 0);
+        f.noise[30] = LOST_NOISE;
+        calm_all(&m);
+        for (int p = 0; p < 2; p++)
+            CHECK(!memcmp(displayed[p], f.c[p][30], FIELD_W / 2), "hold %d plane %d lost displayed colour", i, p);
+    }
+    g_calm = 1;
     memset(f.colour, 0, sizeof f.colour);
     printf("weak colour: %.1f of 12.0 kept, grey %.1f, %.1f left behind, %.1f held\n", kept, grey, left, held);
 }

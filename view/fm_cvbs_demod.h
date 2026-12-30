@@ -236,6 +236,11 @@ typedef struct {
     uint32_t comb_line[2];
     int      comb_valid[2];
     int      pal_prev_valid;
+    /* cross_colour(). fm_cvbs_init() switches it off: xc_on is set after it (view.c: the setting cross_colour) */
+    int      xc_on;
+    int      xc_valid;
+    uint32_t xc_line;
+    int16_t  xc_luma[CVBS_CHROMA_MAX + 16];     /* the line before's luma at the chroma samples, Q6 pixel units */
 
     /* ---- Block front end ---- */
     int16_t  vbuf[CVBS_VBUF_N]; /* discriminator output (Q13 rad/sample), contiguous from the current line start */
@@ -294,6 +299,7 @@ typedef struct {
     uint32_t vw_at;             /*   and its first half line (2 * line_ctr + half) */
     uint32_t vw_last;           /* the last one found */
     int      vw_hits;           /* found a field apart in a row, and not where the lock has them */
+    int      phase_changed;     /* parity votes belong to the old field phase */
     int      fly_mode;          /* the flywheel setting the state above was built with */
     float    vs_frac;           /* where in its line the last V-sync was detected (0..1 of a line) */
 } fm_cvbs_demod_t;

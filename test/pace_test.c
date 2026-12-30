@@ -59,8 +59,7 @@ static result_t fly(double phase, double skew, double known, double field, doubl
             pace_begin(&p);                     /* the next field does not wait for the panel */
             const double at = p.at;
             pace_set(&p);
-            if (TG_PANEL_FIXED) CHECK(p.h == PACE_MODE[p.m].h && p.v == PACE_MODE[p.m].v && p.m == (field > 18000), "%d x %d, mode %d", p.h, p.v, p.m);
-            else CHECK(p.h > PACE_H * 0.852 && p.h < PACE_H * 1.241 && p.h >= PACE_H_MIN && p.v >= PACE_V_MIN && p.v <= PACE_V_MAX, "%d x %d", p.h, p.v);
+            CHECK(p.h > PACE_H * 0.852 && p.h < PACE_H * 1.241 && p.h >= PACE_H_MIN && p.v >= PACE_V_MIN && p.v <= PACE_V_MAX, "%d x %d", p.h, p.v);
             const double T = pace_period(&p) * slow;
             vs = at + ceil((f + 25000 - at) / T) * T + (rnd() - 0.3) * 1000 + g_miss;
             r.sets++;
@@ -77,7 +76,7 @@ static result_t fly(double phase, double skew, double known, double field, doubl
             if (!row) late = measured() + 301;
             const double t = f + row * line_in + (g_real ? late + rnd() * 100 : rnd() * jitter);
             pace_rows(&p, row, t);
-            double w = fmod(vs + (PACE_MODE[p.m].blank + g_win_y0 + row) * pace_row(&p) * slow - t, T);
+            double w = fmod(vs + (PACE_BLANK + g_win_y0 + row) * pace_row(&p) * slow - t, T);
             if (w < 0) w += T;
             if (w > T * 0.8) w -= T;
             if (w < least) least = w;
@@ -109,8 +108,6 @@ static result_t fly(double phase, double skew, double known, double field, doubl
 /* The Goggles N3's panel leaves little room around the picture (PACE_H_MIN), so fewer pairs of factors: without a clock that
  * follows, the nearest is up to 16 ppm off instead of 3, and in ten minutes the panel is set up to twice more, with no late rows. With one it is all the same. */
 static const int few = PACE_H_MIN > 0;
-/* A panel whose timing stays DJI's follows with its clock only: the flights without one are not for it. PAL needs a 50 Hz mode */
-static const int fixed = TG_PANEL_FIXED, stds = TG_PANEL_FIXED && !TG_PANEL_PAL_MODE ? 1 : 2;
 /* The way to the aim with the radio's small pieces: a start that misses by up to 0.9 ms, the camera's rate known to 2 ppm after half
  * a second, and the fields' own scatter as measured on the goggles (2026-12-19). Returns the s from the first field until the margin
  * stays within 100 us of the aim; *low: its least on the way */
@@ -149,7 +146,7 @@ static double settle(int run, double F, double *low, int *late, int *sets) {
         for (int row = 0; row < PACE_ROWS; row += 72) {
             const double t = f + row * lines / PACE_ROWS + s + 250 + rnd() * 20;
             pace_rows(&p, row, t);
-            double w = fmod(vs + (PACE_MODE[p.m].blank + row) * pace_row(&p) * slow - t, T);
+            double w = fmod(vs + (PACE_BLANK + row) * pace_row(&p) * slow - t, T);
             if (w < 0) w += T;
             if (w > T * 0.8) w -= T;
             if (w < least) least = w;
@@ -166,7 +163,7 @@ static double settle(int run, double F, double *low, int *late, int *sets) {
 
 int main(void) {
     const double NTSC = 1001e6 / 60000, PAL = 20000;
-    if (!fixed) for (int pal = 0; pal < 2; pal++) for (int k = 0; k < 12; k++) for (int d = -2; d <= 2; d++) {
+    for (int pal = 0; pal < 2; pal++) for (int k = 0; k < 12; k++) for (int d = -2; d <= 2; d++) {
         const double field = pal ? PAL : NTSC;
         const double ppm = d * 20e-6;
         /* a known skew: set once, good for ten minutes */
@@ -195,15 +192,15 @@ int main(void) {
         CHECK(fabs(at30 - d * 20e-6) < 5e-6 && fabs(skew_now(&s) - d * 20e-6) < 2.5e-6 && off < 1e-6, "%d ppm: after 30 s %.1f, 60 s %.1f, known off by %.1f", d * 20, at30 * 1e6, skew_now(&s) * 1e6, off * 1e6);
     }
     /* a picture that begins half a period off, where too late and too early are the same */
-    if (!fixed) for (int k = 0; k < 200; k++) {
+    for (int k = 0; k < 200; k++) {
         const result_t r = fly(k * NTSC / 200, 18e-6, 18e-6, NTSC, 900, 10);
         CHECK(r.sets == 1 && !r.late && r.high < 2700, "phase %d: set %d times, %d late, %.0f..%.0f", k, r.sets, r.late, r.low, r.high);
     }
-    if (!fixed) for (int k = 0; k < 200; k++) {     /* PAL, with a panel that still runs at 59.94 Hz */
+    for (int k = 0; k < 200; k++) {     /* PAL, with a panel that still runs at 59.94 Hz */
         const result_t r = fly(k * PAL / 200, 18e-6, 18e-6, PAL, 900, 10);
         CHECK(r.sets == 1 && !r.late && r.high < 2700, "PAL, phase %d: set %d times, %d late, %.0f..%.0f", k, r.sets, r.late, r.low, r.high);
     }
-    if (!fixed) for (int k = 0; k < 200; k++) {     /* switched from one to the other while it is shown */
+    for (int k = 0; k < 200; k++) {     /* switched from one to the other while it is shown */
         const double field = k & 1 ? PAL : NTSC;
         const result_t r = fly(k * field / 200, 18e-6, 18e-6, field, 900, 10);
         CHECK(r.sets == 1 && !r.late && r.high < 2700, "switched to %s, phase %d: set %d times, %d late, %.0f..%.0f", k & 1 ? "PAL" : "NTSC", k, r.sets, r.late, r.low, r.high);
@@ -226,7 +223,7 @@ int main(void) {
     }
     /* the quad was switched off and on: its fields begin at another moment, and the panel follows, once. After a picture
      * that was only lost they do not, and the panel is left alone, wherever it was. */
-    if (!fixed) for (int k = 0; k < 100; k++) {
+    for (int k = 0; k < 100; k++) {
         g_away = k * NTSC / 100;
         result_t r = fly(4000, 18e-6, 18e-6, NTSC, 900, 60);
         CHECK(r.sets <= 2 && !r.off && !r.late && r.end < 3300, "back %.0f later: set %d times, %d late, %.0f ahead", g_away, r.sets, r.late, r.end);
@@ -242,13 +239,13 @@ int main(void) {
     CHECK(!pace_again(600, 1, 0) && pace_again(1800, 1, 0) && !pace_again(1800, 2, 0) && pace_again(5000, 2, 0) && pace_again(-7600, 3, 0), "which starts are done again");
     CHECK(!pace_again(1800, 1, 1) && !pace_again(2400, 1, 1) && pace_again(5000, 1, 1) && pace_again(-600, 1, 1), "which starts are done again with a clock that follows");
     CHECK(pace_same(7870 - 7771, 100, 16683) && pace_same(8670 + 8112, 100, 16683) && !pace_same(7870 + 600, 100, 16683) && !pace_same(100 + 8500, 100, 16683), "which starts were fast");
-    CHECK(fixed || (never.sets == PACE_SETS && never.off), "set %d times, off %d", never.sets, never.off);
+    CHECK(never.sets == PACE_SETS && never.off, "set %d times, off %d", never.sets, never.off);
     g_miss = 0;
     /* how far a start missed: one wait that returned at once, a late wake-up and the period do not matter */
     double t[7] = { 500000 + 16683, 500040 + 2 * 16683, 500020 + 3 * 16683, 500900 + 4 * 16683, 503000, 500030 + 6 * 16683, 500010 + 7 * 16683 };
     CHECK(fabs(pace_missed(500000 - 40 * 16683 + 7600, 16683, t, 7) + 7570) < 50, "%.0f", t[3]);
     /* cameras without interlace: 262 or 263 lines in every field */
-    if (!fixed) for (int l = 262; l <= 263; l++) {
+    for (int l = 262; l <= 263; l++) {
         const result_t r = fly(5000, 18e-6, 18e-6, NTSC * l / 262.5, 500, 300);
         CHECK(r.sets <= 1 + few && !r.late, "%d lines: set %d times, %d late, %.0f..%.0f", l, r.sets, r.late, r.low, r.high);
     }
@@ -256,7 +253,7 @@ int main(void) {
      * an hour, the panel is set once, and no more fields have late rows than the measured scatter gives at that aim. A
      * look's own scatter is 0.3 ms either way (the third lowest of 30). */
     g_lock = g_real = g_cold = 1;
-    for (int pal = 0; pal < stds; pal++) for (int k = 0; k < 6; k++) for (int d = -2; d <= 2; d++) {
+    for (int pal = 0; pal < 2; pal++) for (int k = 0; k < 6; k++) for (int d = -2; d <= 2; d++) {
         const double field = (pal ? PAL : NTSC) * (1 + d * 35e-6);      /* cameras are not all alike either */
         const char *name = pal ? "PAL" : "NTSC";
         g_miss = k * 400;                                               /* a start up to 2 ms late is not done again */
@@ -271,15 +268,13 @@ int main(void) {
     }
     g_miss = 0;
     /* a rate or a skew that stays wrong by some ppm is learnt: the margin is at the aim all the same */
-    for (int pal = 0; pal < stds; pal++) for (int b = -1; b <= 1; b += 2) for (int k = 0; k < 4; k++) {
+    for (int pal = 0; pal < 2; pal++) for (int b = -1; b <= 1; b += 2) for (int k = 0; k < 4; k++) {
         g_bias = b * 8e-6;
         const result_t r = fly(k * NTSC / 4, 18e-6, 18e-6, pal ? PAL : NTSC, 0, 900);
         CHECK(r.sets == 1 && fabs(r.mean - PACE_AHEAD) < 25, "%s, rate off by %d ppm, phase %d: set %d times, %.0f ahead", pal ? "PAL" : "NTSC", b * 8, k, r.sets, r.mean);
     }
     g_bias = 0;
-    if (fixed) {    /* what its clock cannot reach is left alone; the quad switched off and on is followed as elsewhere */
-        static const double other[] = { 20000 * 312 / 312.5, 1001e6 / 60000 * 262 / 262.5, 1001e6 / 60000 * 263 / 262.5 };
-        for (int i = 0; i < 3; i++) { const result_t r = fly(5000, 18e-6, 18e-6, other[i], 0, 60); CHECK(!r.sets, "a field of %.0f us: set %d times", other[i], r.sets); }
+    {   /* the quad switched off and on, and another camera of the other standard, with a clock that follows */
         for (int k = 0; k < 40; k++) {
             g_away = k * NTSC / 40;
             const result_t r = fly(4000, 18e-6, 18e-6, NTSC, 0, 240);
@@ -287,10 +282,10 @@ int main(void) {
             CHECK(r.sets <= 2 && !r.off && fabs(r.mean - PACE_AHEAD) < 250 && r.end < 3300, "back %.0f later: set %d times, %.0f ahead", g_away, r.sets, r.mean);
         }
         g_away = -1;
-        for (int k = 0; k < 24 && stds == 2; k++) {     /* another camera, of the other standard: the panel changes its mode */
+        for (int k = 0; k < 24; k++) {
             const double field = k & 1 ? PAL : NTSC;
             const result_t r = fly(k * field / 24, 18e-6, 18e-6, field, 0, 240);
-            CHECK(r.sets <= 2 && !r.off && g_last.m == (k & 1) && fabs(r.mean - PACE_AHEAD) < 60, "to %s, phase %d: set %d times, mode %d, %.0f ahead", k & 1 ? "PAL" : "NTSC", k, r.sets, g_last.m, r.mean);
+            CHECK(r.sets <= 2 && !r.off && fabs(r.mean - PACE_AHEAD) < 60, "to %s, phase %d: set %d times, %.0f ahead", k & 1 ? "PAL" : "NTSC", k, r.sets, r.mean);
             g_goes_on = 1;
         }
         g_goes_on = 0;
@@ -304,7 +299,7 @@ int main(void) {
         for (int i = 0; i < 200; i++) { p.ahead = PACE_AHEAD + 5000; p.middle = p.ahead + p.gap; pace_follow(&p); }
         CHECK(p.trim == PACE_TRIM && fabs(p.learnt) < 1, "at the end of the range: %.1f ppm, %.1f learnt", p.trim, p.learnt);
         for (int s = -1; s <= 1; s += 2) {      /* too much was learnt: that is undone also while the clock is at its end */
-            const double much = s * (PACE_TRIM + 30) - (fixed ? pace_fit(&p) : 0);       /* DJI's own timing does not fit by itself */
+            const double much = s * (PACE_TRIM + 30);
             p.learnt = much;
             for (int i = 0; i < 10; i++) { p.ahead = PACE_AHEAD - s * 50; p.middle = p.ahead + p.gap; pace_follow(&p); }
             CHECK(fabs(p.trim) == PACE_TRIM && fabs(p.learnt) < fabs(much) - 0.3, "%.1f ppm stay learnt", p.learnt);
@@ -332,14 +327,14 @@ int main(void) {
     for (int rows = 768; rows <= 960; rows += 192) {
         g_win_y0 = (PACE_ROWS - rows) / 2; g_win_rows = rows;
         g_lock = g_real = g_cold = 0;
-        if (!fixed) for (int pal = 0; pal < 2; pal++) for (int k = 0; k < 12; k++) {
+        for (int pal = 0; pal < 2; pal++) for (int k = 0; k < 12; k++) {
             const double field = pal ? PAL : NTSC;
             const result_t r = fly(k * field / 12, 18e-6, 18e-6, field, 500, 300);
             CHECK(r.sets <= 1 + few && !r.late && r.high < (few ? 9000 : 5000), "%d rows, %s phase %d: set %d times, %d late, %.0f..%.0f", g_win_rows, pal ? "PAL" : "NTSC", k, r.sets, r.late, r.low, r.high);
         }
         /* the same window with a clock that follows: the panel runs down its rows faster than they come in, so the lowest decide */
         g_lock = g_real = g_cold = 1;
-        for (int pal = 0; pal < stds; pal++) for (int k = 0; k < 6; k++) for (int d = -2; d <= 2; d++) {
+        for (int pal = 0; pal < 2; pal++) for (int k = 0; k < 6; k++) for (int d = -2; d <= 2; d++) {
             const double field = (pal ? PAL : NTSC) * (1 + d * 35e-6);
             const result_t r = fly(k * field / 6, d * 20e-6, k & 1 ? d * 20e-6 : 0, field, 0, 600);
             CHECK(r.sets == 1 && !r.off && fabs(r.mean - PACE_AHEAD) < 60 && r.held_late * 250 < r.held && r.trim[0] > -PACE_TRIM + 15 && r.trim[1] < PACE_TRIM - 15,
@@ -347,7 +342,7 @@ int main(void) {
             if (!k && !d) printf("%d rows, %s, clock follows: %.0f us ahead (%.0f..%.0f), %d of %d fields late, clock %.1f..%.1f ppm, panel %d x %d\n", g_win_rows, pal ? "PAL" : "NTSC", r.mean, r.ahead[0], r.ahead[1], r.held_late, r.held, r.trim[0], r.trim[1], g_last.h, g_last.v);
         }
     }
-    for (int pal = 0; pal < stds; pal++) {
+    for (int pal = 0; pal < 2; pal++) {
         double low = 1e9, most = 0, sum = 0;
         int late = 0, sets = 0, slow = 0;
         for (int run = 0; run < 300; run++) { const double t = settle(run, pal ? PAL : NTSC, &low, &late, &sets); sum += t; slow += t > 5; if (t > most) most = t; }
@@ -381,15 +376,15 @@ int main(void) {
         pace_init(&p, 18e-6);
         p.lock = 1; pace_aim(&p, 1); p.field = PAL; p.sets = again;
         pace_begin(&p);
-        const int m = p.m1, h = p.h1, v = p.v1;
+        const int h = p.h1, v = p.v1;
         p.due = 1;
         pace_new(&p); p.set = 0;
         pace_begin(&p);                         /* a field before the new rate is known */
-        pace_ran(&p, m, h, v, 1, 0);
-        CHECK(h && p.m == m && p.h == h && p.v == v && !p.set && !p.sets && p.trim == p.clock, "switched while it was set: mode %d, %d x %d, set %d, %d times", p.m, p.h, p.v, p.set, p.sets);
+        pace_ran(&p, h, v, 1, 0);
+        CHECK(h && p.h == h && p.v == v && !p.set && !p.sets && p.trim == p.clock, "switched while it was set: %d x %d, set %d, %d times", p.h, p.v, p.set, p.sets);
         p.field = NTSC;
         pace_begin(&p);
-        CHECK(!p.m1 && p.h1, "and then NTSC: mode %d, %d x %d", p.m1, p.h1, p.v1);
+        CHECK(p.h1, "and then NTSC: %d x %d", p.h1, p.v1);
     }
     g_lock = g_real = g_cold = 0;
     g_win_y0 = 0; g_win_rows = PACE_ROWS;
