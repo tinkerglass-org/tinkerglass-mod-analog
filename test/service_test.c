@@ -42,7 +42,8 @@ int radio_load(const char *hook, const volatile int *stop) {
 static _Atomic int g_resets;    /* so many times it hangs: held in reset, its clock lost */
 static _Atomic int g_quiet, g_quiets, g_wakes, g_quiet_fails, g_late;      /* late: still quiet when the radio was put back */
 int gfsk_quiet(void) { g_quiets++; if (g_quiet_fails) return -1; g_quiet = 1; if (g_resets) { g_resets--; return 1; } return 0; }
-void gfsk_back(void) { g_wakes += g_quiet; g_quiet = 0; }
+static _Atomic int g_dead;      /* its agent does not start */
+void gfsk_back(void) { g_wakes += g_quiet; if (!g_dead) g_quiet = 0; }
 int gfsk_agent_runs(void) { return !g_quiet; }
 static int g_full, g_full_late;         /* a recording's change in DJI's capture; late: made while the radio is put back */
 int capture_full(int on) { const int was = g_full; g_full = on; return was == on ? CAPTURE_OK : CAPTURE_CHANGED; }
@@ -639,6 +640,11 @@ static void clock_set_with_a_weak_signal_only(void) {
     usleep((NOISE_MS + 100) * 1000);
     g_clock += 600000; CHECK(stays(1, CALM_MS + 100));          /* video, if a weak one: never during it */
     link_is(NONE); CHECK(stays(1, CALM_MS / 2)); CHECK(wakes());
+    CHECK(quiet_comes() && stays(1, 200));
+    g_clock += 600000; CHECK(wakes());
+    file("link.new", WEAK); if (rename("link.new", "link") != 0) fails++;   /* back during the wake: as short as for a strong one */
+    CHECK(quiet_comes() && stays(1, CALM_MS + 100));
+    link_is(NONE); CHECK(wakes()); CHECK(quiet_comes());       /* so it was still to do */
     end();
     file("link", WEAK);                                         /* a new picture takes noise for video: no signal */
     start(R5, "good");
@@ -658,6 +664,9 @@ static void clock_lost_to_a_reset(void) {
     CHECK(wakes()); CHECK(quiet_comes()); CHECK(wakes()); CHECK(quiet_comes());
     CHECK(stays(1, 300) && g_wakes == 4);
     g_resets = 0;
+    g_dead = 1; g_clock += 600000;                              /* nor when its agent does not start */
+    CHECK(stays(1, 5 * SAVE_MS + 200) && g_wakes == 6);
+    g_dead = 0; g_clock += 600000; CHECK(wakes()); CHECK(quiet_comes() && stays(1, 200) && g_wakes == 7);
     end();
 }
 static void clock_set_without_a_picture(void) {

@@ -357,9 +357,9 @@ typedef struct {
     int64_t on;         /* back on since, 0: quiet */
     int64_t none;       /* no signal since, 0: there is one, or it is not known */
     int seen;           /* there was a signal since analog started, a weak one counts */
-    int again;          /* the clock was lost to a reset and is saved again: once for each set */
+    int again;          /* a save that failed is tried again: once for each set */
     int refused;        /* it could not be made quiet and stays on */
-    enum { SAVED, MAYBE, SET } time;    /* maybe: a set just before analog. The first quiet waits for it, nothing is woken */
+    enum { SAVED, MAYBE, SET, LOST } time;  /* maybe: a set just before analog. The first quiet waits for it, nothing is woken */
 } module_t;
 
 static void module_step(module_t *m, int ready, signal_t signal) {
@@ -383,15 +383,17 @@ static void module_step(module_t *m, int ready, signal_t signal) {
         m->on = now;
         return;
     }
-    if (now - m->on < (signal == SIGNAL_THERE ? WAKE_MS : SAVE_MS) && m->time != SAVED) return;
+    if (now - m->on < (signal >= SIGNAL_WEAK ? WAKE_MS : SAVE_MS) && m->time != SAVED) return;
     if (SERVICE_UP_MS() < TG_GFSK_UP_MS) return;
-    if (now - m->on >= SAVE_MS && gfsk_agent_runs()) m->time = SAVED;     /* another mod may have stopped it before analog */
+    const int whole = now - m->on >= SAVE_MS, ran = whole && gfsk_agent_runs();   /* another mod may have stopped it before analog */
     const int quiet = gfsk_quiet();
     m->refused = quiet < 0;
     m->on = 0;
-    if (quiet > 0 && !m->again) {
+    if (quiet > 0 || (whole && !ran && m->time == SET)) {       /* a reset took the clock, or its agent never came to take the time */
+        m->time = m->again ? LOST : SET;
         m->again = 1;
-        m->time = SET;
+    } else if (ran) {
+        m->time = SAVED;
     }
     say(m->refused ? "the 2.4 GHz module stays on" : "the 2.4 GHz module is quiet");
 }
