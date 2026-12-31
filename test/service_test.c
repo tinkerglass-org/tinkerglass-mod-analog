@@ -13,6 +13,7 @@ static _Atomic int g_up = 1000000;      /* ms since the goggles' start */
 #define SAVE_MS 80
 #define WAKE_MS 25
 #define CALM_MS 400
+#define NOISE_MS 150
 static _Atomic long long g_clock = 1000000, g_drift;
 #define CLOCK_MS() (g_clock += g_drift)
 #include "../view/service.c"
@@ -38,8 +39,9 @@ int radio_load(const char *hook, const volatile int *stop) {
     return g_hooked = 1, 0;
 }
 /* DJI's 2.4 GHz module */
+static _Atomic int g_resets;    /* so many times it hangs: held in reset, its clock lost */
 static _Atomic int g_quiet, g_quiets, g_wakes, g_quiet_fails, g_late;      /* late: still quiet when the radio was put back */
-int gfsk_quiet(void) { g_quiets++; if (g_quiet_fails) return -1; g_quiet = 1; return 0; }
+int gfsk_quiet(void) { g_quiets++; if (g_quiet_fails) return -1; g_quiet = 1; if (g_resets) { g_resets--; return 1; } return 0; }
 void gfsk_back(void) { g_wakes += g_quiet; g_quiet = 0; }
 int gfsk_agent_runs(void) { return !g_quiet; }
 static int g_full, g_full_late;         /* a recording's change in DJI's capture; late: made while the radio is put back */
@@ -630,6 +632,34 @@ static void clock_set_with_a_signal(void) {
     end();
     CHECK(!g_quiet);                                            /* leaving analog saves it */
 }
+static void clock_set_with_a_weak_signal_only(void) {
+    file("link", WEAK);
+    start(R5, "good");
+    CHECK(quiet_comes() && until("analog.status", WEAK));
+    usleep((NOISE_MS + 100) * 1000);
+    g_clock += 600000; CHECK(stays(1, CALM_MS + 100));          /* video, if a weak one: never during it */
+    link_is(NONE); CHECK(stays(1, CALM_MS / 2)); CHECK(wakes());
+    end();
+    file("link", WEAK);                                         /* a new picture takes noise for video: no signal */
+    start(R5, "good");
+    CHECK(until("analog.status", WEAK));
+    link_is(NONE); CHECK(quiet_comes());
+    g_clock += 600000; const int64_t t = mono_ms(); CHECK(wakes() && mono_ms() - t < CALM_MS / 2);
+    end();
+}
+static void clock_lost_to_a_reset(void) {
+    file("link", NONE);
+    start(R5, "good");
+    CHECK(quiet_comes() && until("analog.status", NONE));
+    g_resets = 1; g_clock += 600000;
+    CHECK(wakes()); CHECK(quiet_comes()); CHECK(wakes()); CHECK(quiet_comes());     /* saved again */
+    CHECK(stays(1, 200) && g_wakes == 2);
+    g_resets = 100; g_clock += 600000;                          /* it always hangs: once more for this set, not for ever */
+    CHECK(wakes()); CHECK(quiet_comes()); CHECK(wakes()); CHECK(quiet_comes());
+    CHECK(stays(1, 300) && g_wakes == 4);
+    g_resets = 0;
+    end();
+}
 static void clock_set_without_a_picture(void) {
     file("link", NONE);
     start("search all\n", "good");
@@ -934,7 +964,7 @@ int main(int argc, char **argv) {
     a_stop_while_parked_hands_the_radio_back(); an_armed_aircraft_is_never_parked_under(); an_aircraft_armed_while_the_picture_ends_is_not_parked_under();
     a_park_released_with_the_list_open_says_paused(); a_radio_that_cannot_be_held_keeps_its_picture();
     a_park_lowers_ddr_and_puts_it_back(); a_killed_service_s_ddr_goes_back();
-    clock_set_without_a_signal(); clock_set_with_a_signal(); clock_set_without_a_picture(); clock_set_with_the_module_quiet_before_analog(); clock_set_while_the_module_stays();
+    clock_set_without_a_signal(); clock_set_with_a_signal(); clock_set_with_a_weak_signal_only(); clock_lost_to_a_reset(); clock_set_without_a_picture(); clock_set_with_the_module_quiet_before_analog(); clock_set_while_the_module_stays();
     CHECK(log_starts > 0 && log_starts == log_stops);
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

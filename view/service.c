@@ -54,6 +54,9 @@
 #ifndef CALM_MS
 #define CALM_MS     60000               /* no signal this long: nobody flies */
 #endif
+#ifndef NOISE_MS
+#define NOISE_MS    5000                /* a new picture takes noise for video in its first 3 s (measured) */
+#endif
 #define SET_MS      2000                /* a step of the clock, from one look to the next; slewing moves it by less than 1 ms */
 #ifndef CLOCK_MS                        /* the wall clock against the time since the start, which nobody sets */
 #define CLOCK_MS() clock_ms()
@@ -334,14 +337,16 @@ static int64_t status_age(int64_t since) {
     return mono_ms() - (at > since ? at : since);
 }
 
-/* What the picture says of its channel. Between a clear yes and a clear no it is not known, nor without a picture. */
-typedef enum { SIGNAL_UNKNOWN, SIGNAL_NONE, SIGNAL_THERE } signal_t;
+/* What the picture says of its channel: weak is video without a link. Not known without a picture, nor while a new one takes
+ * noise for video. */
+typedef enum { SIGNAL_UNKNOWN, SIGNAL_NONE, SIGNAL_WEAK, SIGNAL_THERE } signal_t;
 static signal_t signal_now(int viewing, int64_t since) {
     char b[512];
     if (!viewing || status_age(since) > STALE_MS || get(F.status, b, sizeof b) <= 0) return SIGNAL_UNKNOWN;
     if (strncmp(b, "state=viewing\n", 14) != 0) return SIGNAL_UNKNOWN;
     if (strstr(b, "\nlink=1\n")) return SIGNAL_THERE;
-    return strstr(b, "\nlink=0\nvideo=0\n") ? SIGNAL_NONE : SIGNAL_UNKNOWN;
+    if (strstr(b, "\nlink=0\nvideo=0\n")) return SIGNAL_NONE;
+    return strstr(b, "\nlink=0\nvideo=1\n") && mono_ms() - since >= NOISE_MS ? SIGNAL_WEAK : SIGNAL_UNKNOWN;
 }
 
 /* DJI's 2.4 GHz module: quiet while analog is on. It also keeps the time the goggles start with, and a newly set one gets
@@ -351,7 +356,8 @@ typedef struct {
     int64_t clock;      /* CLOCK_MS at the last look */
     int64_t on;         /* back on since, 0: quiet */
     int64_t none;       /* no signal since, 0: there is one, or it is not known */
-    int seen;           /* there was a signal since analog started */
+    int seen;           /* there was a signal since analog started, a weak one counts */
+    int again;          /* the clock was lost to a reset and is saved again: once for each set */
     int refused;        /* it could not be made quiet and stays on */
     enum { SAVED, MAYBE, SET } time;    /* maybe: a set just before analog. The first quiet waits for it, nothing is woken */
 } module_t;
@@ -362,9 +368,10 @@ static void module_step(module_t *m, int ready, signal_t signal) {
     if (step >= SET_MS || step <= -SET_MS) {
         say("the clock was set");
         m->time = SET;
+        m->again = 0;
         if (m->on) m->on = now;
     }
-    if (signal == SIGNAL_THERE) m->seen = 1;
+    if (signal == SIGNAL_THERE || signal == SIGNAL_WEAK) m->seen = 1;
     if (signal != SIGNAL_NONE) m->none = 0;
     else if (!m->none) m->none = now;
     if (!ready || m->refused) return;
@@ -379,8 +386,13 @@ static void module_step(module_t *m, int ready, signal_t signal) {
     if (now - m->on < (signal == SIGNAL_THERE ? WAKE_MS : SAVE_MS) && m->time != SAVED) return;
     if (SERVICE_UP_MS() < TG_GFSK_UP_MS) return;
     if (now - m->on >= SAVE_MS && gfsk_agent_runs()) m->time = SAVED;     /* another mod may have stopped it before analog */
-    m->refused = gfsk_quiet() != 0;
+    const int quiet = gfsk_quiet();
+    m->refused = quiet < 0;
     m->on = 0;
+    if (quiet > 0 && !m->again) {
+        m->again = 1;
+        m->time = SET;
+    }
     say(m->refused ? "the 2.4 GHz module stays on" : "the 2.4 GHz module is quiet");
 }
 
