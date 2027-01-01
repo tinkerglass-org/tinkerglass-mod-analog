@@ -539,7 +539,7 @@ void record_auto(int on, const char *status)
     if (next == was || !__atomic_compare_exchange_n(&g_auto, &was, next, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;   /* a press wins */
     if (next != AUTO_OWN && was != AUTO_OWN) return;
     F_SET(g_ask, next == AUTO_OWN ? REC_ASK_START : REC_ASK_STOP);
-    TG_LOG(H, TG_INFO, "recording: by itself: %s", next == AUTO_OWN ? "the picture locked" : "the picture is gone");
+    if (H) TG_LOG(H, TG_INFO, "recording: by itself: %s", next == AUTO_OWN ? "the picture locked" : "the picture is gone");
 }
 
 static void ask_step(int analog)
