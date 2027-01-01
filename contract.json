@@ -259,8 +259,9 @@
   },
 
   "paths": {
-    "$comment": "Where the analog service binary is installed (entry.c g_view). zv902: relative to the mod's files dir in the versioned layout. zv300 (flat enforcing backend): the flat /vendor file, because dji_services cannot execute files under /data.",
-    "view_bin": { "zv902": "bin/analog_view", "zv300": "/vendor/tg_analog_analog_view" }
+    "$comment": "The analog service's program (entry.c g_view), relative to the mod's files directory. view_bin_flat: where tinkerglass put it on the Goggles N3 before the versioned layout, taken when the first is not there; zv902: none.",
+    "view_bin": "bin/analog_view",
+    "view_bin_flat": { "zv902": "", "zv300": "/vendor/tg_analog_analog_view" }
   },
 
   "service_log": {
