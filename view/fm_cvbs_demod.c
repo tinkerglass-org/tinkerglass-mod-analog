@@ -414,6 +414,16 @@ static inline int sync_idle_run(const int16_t *vs, int maxg, int32_t lo, int32_t
     int g = 0;
 #if CVBS_NEON
     const int16x8_t vlo = vdupq_n_s16((int16_t)lo), vhi = vdupq_n_s16((int16_t)hi);
+    if (maxg == 4) {
+        const int16x8_t a = vld1q_s16(vs), b = vld1q_s16(vs + 8);
+        const int16x8_t c = vld1q_s16(vs + 16), e = vld1q_s16(vs + 24);
+        const int16x8_t mn = vminq_s16(vminq_s16(a,b), vminq_s16(c,e));
+        const int16x8_t mx = vmaxq_s16(vmaxq_s16(a,b), vmaxq_s16(c,e));
+        if (vmaxvq_u16(vorrq_u16(vcltq_s16(mn, vlo), vcgtq_s16(mx, vhi))) == 0) {
+            *sum = vaddvq_s32(vaddq_s32(vpadalq_s16(vpaddlq_s16(a), b), vpadalq_s16(vpaddlq_s16(c), e)));
+            return 4;
+        }
+    }
     int32x4_t acc = vdupq_n_s32(0);
     for (; g < maxg; g++) {
         const int16x8_t v = vld1q_s16(vs + 8 * g);
@@ -675,9 +685,48 @@ static void weak_field(fm_cvbs_demod_t *d)
 }
 
 /* Two box means of n (2, 4 or 8) in a row, centred: a triangle 2n - 1 wide. Each mean is a tree of rounding halving
- * adds; the edges are repeated once. Entries past cn + 32 may be stale: no output reaches them. */
+ * adds. Repeat the edge samples for all taps outside the row. */
+#if CVBS_NEON
+static inline void weak_box_neon(int16_t *x, int cn, int n)
+{
+    /* Stream both trees through registers, retaining the original rounding at each
+     * stage. Looking back instead of ahead delays the centre by n - 1 samples.
+     * One last vector of the rightmost sample flushes the final eight outputs. */
+    const int16x8_t left = vdupq_n_s16(x[0]), right = vdupq_n_s16(x[cn - 1]);
+    int16x8_t a = left, b = left, c = left, d = left, e = left, f = left, last = left;
+#define PAIR(prev, dist) do { \
+        const int16x8_t p = vextq_s16(prev, u, 8 - (dist)); \
+        const int16x8_t q = vextq_s16(u, v, 8 - (dist)); \
+        prev = v; u = vrhaddq_s16(p, u); v = vrhaddq_s16(q, v); \
+    } while (0)
+#define BOX(width) do { \
+        for (int i = 0; i <= cn; i += 16) { \
+            int16x8_t u = i < cn ? vld1q_s16(x + i) : right; \
+            int16x8_t v = i + 8 < cn ? vld1q_s16(x + i + 8) : right; \
+            PAIR(a, 1); if (width >= 4) PAIR(b, 2); if (width == 8) PAIR(c, 4); \
+            PAIR(d, 1); if (width >= 4) PAIR(e, 2); if (width == 8) PAIR(f, 4); \
+            if (i) vst1q_s16(x + i - 8, vextq_s16(last, u, (width) - 1)); \
+            if (i < cn) vst1q_s16(x + i, vextq_s16(u, v, (width) - 1)); \
+            last = v; \
+        } \
+    } while (0)
+    if (n == 2) BOX(2);
+    else if (n == 4) BOX(4);
+    else BOX(8);
+#undef BOX
+#undef PAIR
+}
+#endif
+
 static void weak_box(int16_t *x, int cn, int n)
 {
+#if CVBS_NEON
+    /* Decoder rows use whole vectors. Keep arbitrary widths valid too. */
+    if (!(cn & 7)) {
+        weak_box_neon(x, cn, n);
+        return;
+    }
+#endif
     int16_t t[3][CVBS_CHROMA_MAX + 64];
     int16_t *s = t[0];
     for (int i = 0; i < 16; i++) s[i] = x[0];
@@ -688,11 +737,7 @@ static void weak_box(int16_t *x, int cn, int n)
     for (int pass = 0; pass < 2; pass++)
         for (int step = 1; step < n; step *= 2, o = 3 - o) {
             int16_t *r = t[o];
-#if CVBS_NEON
-            for (int j = 0; j < len; j += 8) vst1q_s16(r + j, vrhaddq_s16(vld1q_s16(s + j), vld1q_s16(s + j + step)));
-#else
             for (int j = 0; j < len; j++) r[j] = (int16_t)rhadd16(s[j], s[j + step]);
-#endif
             s = r;
         }
     memcpy(x, s + 16 - (n - 1), (size_t)cn * sizeof *x);
@@ -796,14 +841,15 @@ static inline void yuv16(uint8x16_t b, uint8x16_t g, uint8x16_t r, uint8_t *y, u
     uint16x8_t lo = vmull_u8(vget_low_u8(r), vdup_n_u8(47)), hi = vmull_high_u8(r, vdupq_n_u8(47));
     lo = vmlal_u8(lo, vget_low_u8(g), vdup_n_u8(157)); hi = vmlal_high_u8(hi, g, vdupq_n_u8(157));
     lo = vmlal_u8(lo, vget_low_u8(b), vdup_n_u8(16));  hi = vmlal_high_u8(hi, b, vdupq_n_u8(16));
-    vst1q_u8(y, vaddq_u8(vrshrn_high_n_u16(vrshrn_n_u16(lo, 8), hi, 8), vdupq_n_u8(16)));
+    /* Add 16 or 128 in the high byte as part of the rounded narrow. */
+    vst1q_u8(y, vraddhn_high_u16(vraddhn_u16(lo, vdupq_n_u16(16 << 8)), hi, vdupq_n_u16(16 << 8)));
     const int16x8_t b2 = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(b), 1));
     const int16x8_t g2 = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(g), 1));
     const int16x8_t r2 = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(r), 1));
     const int16x8_t u = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(b2, 112), g2, -86), r2, -26);
     const int16x8_t w = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(r2, 112), g2, -102), b2, -10);
-    vst1_u8(cb, vreinterpret_u8_s8(veor_s8(vrshrn_n_s16(u, 8), vdup_n_s8(-128))));
-    vst1_u8(cr, vreinterpret_u8_s8(veor_s8(vrshrn_n_s16(w, 8), vdup_n_s8(-128))));
+    vst1_u8(cb, vraddhn_u16(vreinterpretq_u16_s16(u), vdupq_n_u16(128 << 8)));
+    vst1_u8(cr, vraddhn_u16(vreinterpretq_u16_s16(w), vdupq_n_u16(128 << 8)));
 }
 #endif
 #define PX_OUT_T px_out_t
@@ -811,54 +857,91 @@ static inline void yuv16(uint8x16_t b, uint8x16_t g, uint8x16_t r, uint8_t *y, u
 #define PX_OUT_T uint32_t *
 #endif
 
-static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
+#if CVBS_NEON
+static inline int16x8_t px_luma(const int16_t *yb, const px_cfg_t *c, int g,
+                               int16x8_t blank, int16x8_t sy, int16x8_t my)
+{
+    const uint8_t *src = (const uint8_t *)(yb + c->base[g]);
+    uint8x16x2_t t;
+    t.val[0] = vld1q_u8(src);
+    t.val[1] = vld1q_u8(src + 16);
+    const uint8x16_t ix = vld1q_u8(c->idx[g]);
+    const int16x8_t ya = vreinterpretq_s16_u8(vqtbl2q_u8(t, ix));
+    const int16x8_t yn = vreinterpretq_s16_u8(vqtbl2q_u8(t, vaddq_u8(ix, vdupq_n_u8(2))));
+    const int16x8_t yv = vqaddq_s16(ya, vqrdmulhq_s16(vqsubq_s16(yn, ya), vld1q_s16(c->w[g])));
+    return vqrdmulhq_s16(vqshlq_s16(vqsubq_s16(yv, blank), sy), my);
+}
+
+static inline int16x8_t px_add(int16x8_t y, int16x8_t c, uint8x16_t idx)
+{
+    return vqaddq_s16(y, vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(c), idx)));
+}
+
+#ifdef CVBS_OUT_YUV
+static inline uint8x16_t px_channel(int16x8_t y0, int16x8_t y1, int16x8_t c, uint8x16_t i0, uint8x16_t i1)
+{
+    return vqrshrun_high_n_s16(vqrshrun_n_s16(px_add(y0, c, i0), 6), px_add(y1, c, i1), 6);
+}
+#endif
+#endif
+
+static void pixels_line(const int16_t *yb, const px_cfg_t *config, const int16_t *dr, const int16_t *dg,
                         const int16_t *db, PX_OUT_T row)
 {
+    /* Snapshot the table pointers so byte stores cannot force a reload. */
+    const px_cfg_t snapshot = *config, *c = &snapshot;
 #if CVBS_NEON
     if (c->simd) {
         const int16x8_t blank = vdupq_n_s16(c->blank), my = vdupq_n_s16(c->my), sy = vdupq_n_s16((int16_t)c->sy);
-        const uint8x16_t two = vdupq_n_u8(2);
-#define PX_GROUP(g, o) do { \
-            const uint8_t *src = (const uint8_t *)(yb + c->base[g]); \
-            uint8x16x2_t t; \
-            t.val[0] = vld1q_u8(src); \
-            t.val[1] = vld1q_u8(src + 16); \
-            const uint8x16_t ix = vld1q_u8(c->idx[g]); \
-            const int16x8_t ya = vreinterpretq_s16_u8(vqtbl2q_u8(t, ix)); \
-            const int16x8_t yn = vreinterpretq_s16_u8(vqtbl2q_u8(t, vaddq_u8(ix, two))); \
-            int16x8_t yv = vqaddq_s16(ya, vqrdmulhq_s16(vqsubq_s16(yn, ya), vld1q_s16(c->w[g]))); \
-            yv = vqrdmulhq_s16(vqshlq_s16(vqsubq_s16(yv, blank), sy), my); \
-            if (dr) { \
-                const uint8x16_t cx = vld1q_u8(c->cidx[g]); \
-                const int cb = c->cbase[g]; \
-                const int16x8_t r = vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vld1q_s16(dr + cb)), cx)); \
-                const int16x8_t gg = vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vld1q_s16(dg + cb)), cx)); \
-                const int16x8_t b = vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vld1q_s16(db + cb)), cx)); \
-                o.val[0] = vqrshrun_n_s16(vqaddq_s16(yv, b), 6); \
-                o.val[1] = vqrshrun_n_s16(vqaddq_s16(yv, gg), 6); \
-                o.val[2] = vqrshrun_n_s16(vqaddq_s16(yv, r), 6); \
-            } else { \
-                o.val[0] = o.val[1] = o.val[2] = vqrshrun_n_s16(yv, 6); \
-            } } while (0)
 #ifdef CVBS_OUT_YUV
-        /* two groups at a time, as a pair of pixels shares Cb/Cr (CVBS_PX_GROUPS is even) */
+        /* Capture the three plane addresses once. Byte stores can otherwise
+         * alias a by-value row descriptor on the caller's stack. */
+        uint8_t *const oy = row.y, *const ocb = row.cb, *const ocr = row.cr;
+        if (!dr) {
+            /* Equal R, G and B make both chroma planes neutral. The luma
+             * coefficients sum to 220 and use the same final rounding. */
+            memset(ocb, 128, CVBS_OUT_W / 2);
+            memset(ocr, 128, CVBS_OUT_W / 2);
+            for (int g = 0; g < CVBS_PX_GROUPS; g++) {
+                const int16x8_t lum = px_luma(yb, c, g, blank, sy, my);
+                const uint16x8_t y = vmull_u8(vqrshrun_n_s16(lum, 6), vdup_n_u8(220));
+                vst1_u8(oy + 8 * g, vraddhn_u16(y, vdupq_n_u16(16 << 8)));
+            }
+            return;
+        }
+        /* The two groups fit one eight-sample chroma load. At dec = 4,
+         * 15 * step / 4 < 6.76 below 22 MS/s. At dec = 8 the luma SIMD
+         * bound (7 * step < 15) keeps 15 * step / 8 below 4.1. Index
+         * the second group relative to the first group's base. */
         for (int g = 0; g < CVBS_PX_GROUPS; g += 2) {
-            uint8x8x4_t o0, o1;
-            PX_GROUP(g, o0);
-            PX_GROUP(g + 1, o1);
-            yuv16(vcombine_u8(o0.val[0], o1.val[0]), vcombine_u8(o0.val[1], o1.val[1]), vcombine_u8(o0.val[2], o1.val[2]),
-                  row.y + 8 * g, row.cb + 4 * g, row.cr + 4 * g);
+            const int k = c->cbase[g];
+            const int16x8_t cr = vld1q_s16(dr + k), cg = vld1q_s16(dg + k), cb = vld1q_s16(db + k);
+            const int16x8_t y0 = px_luma(yb, c, g, blank, sy, my);
+            const int16x8_t y1 = px_luma(yb, c, g + 1, blank, sy, my);
+            const uint8x16_t i0 = vld1q_u8(c->cidx[g]);
+            const uint8_t shift = (uint8_t)(2 * (c->cbase[g + 1] - k));
+            const uint8x16_t i1 = vaddq_u8(vld1q_u8(c->cidx[g + 1]), vdupq_n_u8(shift));
+            yuv16(px_channel(y0, y1, cb, i0, i1), px_channel(y0, y1, cg, i0, i1), px_channel(y0, y1, cr, i0, i1),
+                  oy + 8 * g, ocb + 4 * g, ocr + 4 * g);
         }
 #else
         const uint8x8_t alpha = vdup_n_u8(255);
         for (int g = 0; g < CVBS_PX_GROUPS; g++) {
             uint8x8x4_t o;
-            PX_GROUP(g, o);
+            const int16x8_t lum = px_luma(yb, c, g, blank, sy, my);
+            if (dr) {
+                const uint8x16_t ix = vld1q_u8(c->cidx[g]);
+                const int k = c->cbase[g];
+                o.val[0] = vqrshrun_n_s16(px_add(lum, vld1q_s16(db + k), ix), 6);
+                o.val[1] = vqrshrun_n_s16(px_add(lum, vld1q_s16(dg + k), ix), 6);
+                o.val[2] = vqrshrun_n_s16(px_add(lum, vld1q_s16(dr + k), ix), 6);
+            } else {
+                o.val[0] = o.val[1] = o.val[2] = vqrshrun_n_s16(lum, 6);
+            }
             o.val[3] = alpha;
             vst4_u8((uint8_t *)(row + 8 * g), o);   /* B, G, R, A in memory = ARGB8888 little endian */
         }
 #endif
-#undef PX_GROUP
         return;
     }
 #endif
@@ -1243,9 +1326,24 @@ static void advance_line(fm_cvbs_demod_t *d, int n_samples)
  * phase at sample 0 of the line and i0 the index of x[0] in it.
  * ==================================================================================== */
 #define COMB_LEAD 16
+#if CVBS_NEON
+/* The FIR spans samples 0..13 across a pair of adjacent comb vectors.
+ * Keep those two vectors live instead of storing and reloading a line.
+ * Preserve the separate Q15 roundings and the tree of saturated adds. */
+static inline int16x8_t comb_fir8(int16x8_t a, int16x8_t b, int16x4_t h)
+{
+    const int16x8_t x  = vextq_s16(a, b, 3);
+    const int16x8_t p1 = vhaddq_s16(vextq_s16(a, b, 2), vextq_s16(a, b, 4));
+    const int16x8_t p2 = vhaddq_s16(vextq_s16(a, b, 1), vextq_s16(a, b, 5));
+    const int16x8_t p3 = vhaddq_s16(a, vextq_s16(a, b, 6));
+    const int16x8_t s0 = vqaddq_s16(vqrdmulhq_lane_s16(x, h, 0), vqrdmulhq_lane_s16(p1, h, 1));
+    const int16x8_t s1 = vqaddq_s16(vqrdmulhq_lane_s16(p2, h, 2), vqrdmulhq_lane_s16(p3, h, 3));
+    return vqaddq_s16(x, vqaddq_s16(s0, s1));
+}
+#endif
+
 static void comb_luma(fm_cvbs_demod_t *d, int si, const int16_t *x, int i0, int n, int16_t blank, float e_c, float e_s, int16_t *y)
 {
-    int16_t t[CVBS_LINE_MAX + 2 * COMB_LEAD];           /* t[i] belongs to x[i - COMB_LEAD - 3] */
     const int16_t *c0 = d->comb_lo[si][0] + i0 - COMB_LEAD, *s0 = d->comb_lo[si][1] + i0 - COMB_LEAD, *xp = x - COMB_LEAD;
     const int16_t ec = (int16_t)(e_c * 32700.0f), es = (int16_t)(e_s * 32700.0f);
     const uint32_t from = d->line_ctr - (si ? 2u : 1u);
@@ -1253,7 +1351,10 @@ static void comb_luma(fm_cvbs_demod_t *d, int si, const int16_t *x, int i0, int 
     const int16_t *pr = d->comb_prev[k0][0], *pi_ = d->comb_prev[k0][1];
     int16_t *nr = d->comb_prev[k1][0], *ni = d->comb_prev[k1][1];
     const int have = d->comb_valid[k0] && d->comb_line[k0] == from;
-    const int end = n + 24;
+    /* The first FIR uses comb samples COMB_LEAD through COMB_LEAD + 13.
+     * Its second vector arrives at i = COMB_LEAD + 8. */
+    enum { FIR_START = COMB_LEAD + 8 };
+    const int end = n + FIR_START;
 #if CVBS_NEON
     /* Two steps a turn, the second with the first one's outputs as its state: no register moves, and an in-order
      * core gets two independent chains of the running means to overlap. Separate loops with and without the
@@ -1261,6 +1362,9 @@ static void comb_luma(fm_cvbs_demod_t *d, int si, const int16_t *x, int i0, int 
     const int16x8_t vb = vdupq_n_s16(blank), zero = vdupq_n_s16(0);
     int16x8_t pc = zero, ps = zero, px = zero, r0 = zero, r1 = zero, r2 = zero, r3 = zero, q0 = zero, q1 = zero, q2 = zero, q3 = zero;
     int16x8_t pc_, ps_, px_, r0_, r1_, r2_, r3_, q0_, q1_, q2_, q3_;
+    _Static_assert(CVBS_COMB_K == 3, "seven-tap comb FIR");
+    const int16x4_t h = vld1_s16(d->comb_fir);
+    int16x8_t prev = zero;
 #define MEAN4X2(z, a0, a1, a2, a3, b0, b1, b2, b3, out) do { \
             b0 = (z); b1 = vhaddq_s16(vextq_s16(a0, b0, 7), b0); \
             b2 = vrhaddq_s16(vextq_s16(a1, b1, 6), b1); b3 = vhaddq_s16(vextq_s16(a2, b2, 7), b2); \
@@ -1278,7 +1382,9 @@ static void comb_luma(fm_cvbs_demod_t *d, int si, const int16_t *x, int i0, int 
             vst1q_s16(nr + (i), u); \
             vst1q_s16(ni + (i), w); \
             const int16x8_t m = vqaddq_s16(vqrdmulhq_s16(mu, vextq_s16(pc, nc, 5)), vqrdmulhq_s16(mw, vextq_s16(ps, ns, 5))); \
-            vst1q_s16(t + (i), vqsubq_s16(vextq_s16(px, nx, 5), vqaddq_s16(m, m))); } while (0)
+            const int16x8_t next = vqsubq_s16(vextq_s16(px, nx, 5), vqaddq_s16(m, m)); \
+            if ((i) >= FIR_START) vst1q_s16(y + ((i) - FIR_START), comb_fir8(prev, next, h)); \
+            prev = next; } while (0)
 #define COMB_LOOP(HAVE) do { \
         int i = 0; \
         for (; i + 16 <= end; i += 16) { \
@@ -1293,6 +1399,7 @@ static void comb_luma(fm_cvbs_demod_t *d, int si, const int16_t *x, int i0, int 
 #undef COMB_STEP
 #undef MEAN4X2
 #else
+    int16_t t[CVBS_LINE_MAX + 2 * COMB_LEAD];           /* t[i] belongs to x[i - COMB_LEAD - 3] */
     enum { Z = 6 };                                     /* zeros before the first sample */
     int16_t lc[CVBS_LINE_MAX + 64] = { 0 }, ls[CVBS_LINE_MAX + 64] = { 0 }, z[2][5][CVBS_LINE_MAX + 64];
     for (int k = 0; k < 2; k++) for (int m = 0; m < 5; m++) for (int i = 0; i < Z; i++) z[k][m][i] = 0;
@@ -1316,11 +1423,11 @@ static void comb_luma(fm_cvbs_demod_t *d, int si, const int16_t *x, int i0, int 
         const int32_t m = qadd16(q15mul(mu, lc[j - 3]), q15mul(mw, ls[j - 3]));
         t[i] = (int16_t)qsub16(i >= 3 ? xp[i - 3] : 0, qadd16(m, m));
     }
+    const int16_t *l = t + COMB_LEAD + 3;
+    luma_fir(l, n, d->comb_fir, CVBS_COMB_K, y, 1);
 #endif
     d->comb_line[k1] = d->line_ctr;
     d->comb_valid[k1] = 1;
-    const int16_t *l = t + COMB_LEAD + 3;
-    luma_fir(l, n, d->comb_fir, CVBS_COMB_K, y, 1);
 }
 
 /* ====================================================================================
@@ -2789,6 +2896,40 @@ static inline int sync_sample(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, i
     return 0;
 }
 
+#if CVBS_NEON
+/* For decimation by four, keep the nested, rounded-down half sums
+ * in registers across the two filters. Only the last three means cross
+ * a block boundary. The final half vector is also the entire pending
+ * group at the beginning of a packet. */
+static inline void sync_filter4(int16_t *hist, const int16_t *v, int n, int16_t *vs)
+{
+    int16x4_t h = vdup_n_s16(0);
+    h = vset_lane_s16(hist[0],h,1);
+    h = vset_lane_s16(hist[1],h,2);
+    h = vset_lane_s16(hist[2],h,3);
+    int16x8_t prev = vcombine_s16(h,h);
+    int i = 0;
+    for (; i + 32 <= n; i += 32) {
+        const int16x8x4_t x = vld4q_s16(v + i);
+        const int16x8_t m = vhaddq_s16(vhaddq_s16(x.val[0],x.val[1]),vhaddq_s16(x.val[2],x.val[3]));
+        vst1q_s16(vs + (i >> 2), vhaddq_s16(vhaddq_s16(m,vextq_s16(prev,m,7)),
+                    vhaddq_s16(vextq_s16(prev,m,6),vextq_s16(prev,m,5))));
+        prev = m;
+    }
+    h = vget_high_s16(prev);
+    if (i < n) {
+        const int16x4x4_t x = vld4_s16(v + i);
+        const int16x4_t m = vhadd_s16(vhadd_s16(x.val[0],x.val[1]),vhadd_s16(x.val[2],x.val[3]));
+        vst1_s16(vs + (i >> 2),vhadd_s16(vhadd_s16(m,vext_s16(h,m,3)),
+                   vhadd_s16(vext_s16(h,m,2),vext_s16(h,m,1))));
+        h = m;
+    }
+    hist[0] = vget_lane_s16(h,1);
+    hist[1] = vget_lane_s16(h,2);
+    hist[2] = vget_lane_s16(h,3);
+}
+#endif
+
 /* Run the sync separator over the n samples just appended to vbuf (n a multiple of 16) */
 static int process_block(fm_cvbs_demod_t *d, int n)
 {
@@ -2798,14 +2939,20 @@ static int process_block(fm_cvbs_demod_t *d, int n)
     const int base = d->vb_len;
     const int nd = n >> d->dec_log2;
 
-    m[-3] = d->sy_hist[0];
-    m[-2] = d->sy_hist[1];
-    m[-1] = d->sy_hist[2];
-    sync_means(d->vbuf + base, n, dec, m);
-    sync_lowpass(m, nd, vs);
-    d->sy_hist[0] = m[nd - 3];
-    d->sy_hist[1] = m[nd - 2];
-    d->sy_hist[2] = m[nd - 1];
+#if CVBS_NEON
+    if (dec == 4) sync_filter4(d->sy_hist, d->vbuf + base, n, vs);
+    else
+#endif
+    {
+        m[-3] = d->sy_hist[0];
+        m[-2] = d->sy_hist[1];
+        m[-1] = d->sy_hist[2];
+        sync_means(d->vbuf + base, n, dec, m);
+        sync_lowpass(m, nd, vs);
+        d->sy_hist[0] = m[nd - 3];
+        d->sy_hist[1] = m[nd - 2];
+        d->sy_hist[2] = m[nd - 1];
+    }
     d->vb_len += n;
 
     /* Most samples are idle: above the slicer threshold, inside the tracked envelope, no

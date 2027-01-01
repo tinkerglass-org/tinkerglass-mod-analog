@@ -12,15 +12,90 @@
 #define EDGE 14                         /* change of frequency over 3 samples that counts as an edge */
 #define RUN 64                          /* looks at every second run of this many samples */
 
+/* Mirror the rounding of the existing -O3 -mtune=cortex-a55 builds.
+ * Clang 18 vectorizes 48 terms before its scalar tail, rounding those
+ * products before accumulation. Clang 17 contracts throughout. Leave the
+ * original reduction in place on toolchains without a parity check. */
+#if defined(__aarch64__) && defined(__ANDROID__) && defined(__clang__) && !defined(CVBS_NO_NEON)
+#if __clang_major__ == 18
+#define OFFSET_UNFUSED_SAMPLES 48
+#elif __clang_major__ == 17
+#define OFFSET_UNFUSED_SAMPLES 0
+#endif
+#endif
+
 static float g_cos[256], g_sin[256];
+#ifdef OFFSET_UNFUSED_SAMPLES
+static float g_cs[256][2];
+#endif
 
 static void tables(void) {
     for (int i = 0; i < 256; i++) {
         g_cos[i] = (float)cos(2 * M_PI * i / 256);
         g_sin[i] = (float)sin(2 * M_PI * i / 256);
+#ifdef OFFSET_UNFUSED_SAMPLES
+        g_cs[i][0] = g_cos[i]; g_cs[i][1] = g_sin[i];
+#endif
     }
 }
 
+#ifdef OFFSET_UNFUSED_SAMPLES
+/* Four pairs per gather. Keep cosine and sine adjacent so each index
+ * supplies both. The last three values carry into the next vector. */
+static inline float32x4x2_t gather_cs(unsigned a, unsigned b, unsigned c, unsigned d) {
+    const float32x4_t ab = vcombine_f32(vld1_f32(g_cs[a]), vld1_f32(g_cs[b]));
+    const float32x4_t cd = vcombine_f32(vld1_f32(g_cs[c]), vld1_f32(g_cs[d]));
+    return (float32x4x2_t){{ vuzp1q_f32(ab, cd), vuzp2q_f32(ab, cd) }};
+}
+
+static inline float32x4_t offset_diff(float32x4_t prev, float32x4_t cur) {
+    const float32x4_t x0 = vextq_f32(prev, cur, 1), x1 = vextq_f32(prev, cur, 2), x2 = vextq_f32(prev, cur, 3);
+    return (cur - x0) - 3.0f * (x2 - x1);
+}
+
+static inline float offset_fold(float32x4_t x) {
+    return x[0] + x[1] + x[2] + x[3];
+}
+
+/* Mirror the scalar four-lane accumulation, including its FP contraction
+ * policy and left-to-right final sum. Every load is within p[0..RUN+2].
+ * The phase increments wrap at 8 bits, their differences need 16. */
+static void sums(const uint8_t *raw, int n, float S5[5]) {
+    for (int base = 0; base + RUN + 3 <= n; base += 2 * RUN) {
+        const uint8_t *p = raw + base;
+        float32x4x2_t prev = gather_cs(0, p[0], p[1], p[2]);
+        float32x4_t aa = {0}, bb = {0}, ab = {0}, ha = {0}, hb = {0};
+        for (int i = 0; i < RUN; i += 8) {
+            const uint8x8_t a = vld1_u8(p + i), b = vld1_u8(p + i + 1);
+            const uint8x8_t c = vld1_u8(p + i + 2), d = vld1_u8(p + i + 3);
+            const int8x8_t v0 = vreinterpret_s8_u8(vsub_u8(b, a)), v1 = vreinterpret_s8_u8(vsub_u8(c, b));
+            const int8x8_t v2 = vreinterpret_s8_u8(vsub_u8(d, c));
+            int16x8_t mask = vreinterpretq_s16_u16(vcleq_s16(vabdl_s8(v2, v0), vdupq_n_s16(EDGE)));
+            int16x8_t h8 = vsubq_s16(vaddl_s8(v2, v0), vshll_n_s8(v1, 1));
+            for (int k = 0; k < 8; k += 4) {
+                const uint8_t *t = p + i + k + 3;
+                const float32x4x2_t cur = gather_cs(t[0], t[1], t[2], t[3]);
+                const float32x4_t h = vcvtq_f32_s32(vmovl_s16(vget_low_s16(h8)));
+                const uint32x4_t ok = vreinterpretq_u32_s32(vmovl_s16(vget_low_s16(mask)));
+                const float32x4_t A = vbslq_f32(ok, -offset_diff(prev.val[1], cur.val[1]), vdupq_n_f32(0));
+                const float32x4_t B = vbslq_f32(ok,  offset_diff(prev.val[0], cur.val[0]), vdupq_n_f32(0));
+                if (i < OFFSET_UNFUSED_SAMPLES) {
+                    aa = vaddq_f32(aa, vmulq_f32(A, A)); bb = vaddq_f32(bb, vmulq_f32(B, B));
+                    ab = vaddq_f32(ab, vmulq_f32(A, B)); ha = vaddq_f32(ha, vmulq_f32(h, A));
+                    hb = vaddq_f32(hb, vmulq_f32(h, B));
+                } else {
+                    aa += A * A; bb += B * B; ab += A * B; ha += h * A; hb += h * B;
+                }
+                prev = cur;
+                h8 = vextq_s16(h8, h8, 4);
+                mask = vextq_s16(mask, mask, 4);
+            }
+        }
+        S5[0] += offset_fold(aa); S5[1] += offset_fold(bb); S5[2] += offset_fold(ab);
+        S5[3] += offset_fold(ha); S5[4] += offset_fold(hb);
+    }
+}
+#else
 /* Adds a block's sums to S (aa, bb, ab, ha, hb) */
 static void sums(const uint8_t *p, int n, float S5[5]) {
     float aa = S5[0], bb = S5[1], ab = S5[2], ha = S5[3], hb = S5[4];
@@ -51,6 +126,7 @@ static void sums(const uint8_t *p, int n, float S5[5]) {
     }
     S5[0] = aa; S5[1] = bb; S5[2] = ab; S5[3] = ha; S5[4] = hb;
 }
+#endif
 
 static int solve(const float S5[5], float *re, float *im) {
     const float aa = S5[0], bb = S5[1], ab = S5[2], ha = S5[3], hb = S5[4];
