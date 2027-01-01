@@ -40,6 +40,7 @@
 #include "hud.h"
 #include "later.h"
 #include "logstamp.h"
+#include "measure.h"
 #include "pace.h"
 #include "picture.h"
 #include "grain.h"
@@ -988,6 +989,7 @@ static void flight_log(const char *f, ...) {
 static analog_settings_t g_set_next;
 static int g_set_read;                  /* atomic: g_set_next holds a reading not taken yet */
 static void settings_fetch(void) {
+    measure_look();
     if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) return;
     settings_read(TG_PATH_CONFIG "/" SETTINGS_FILE, &g_set_next);
     __atomic_store_n(&g_set_read, 1, __ATOMIC_RELEASE);
@@ -1048,6 +1050,42 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
                r.gains - r0.gains, r.restarts - r0.restarts, r.packed - r0.packed ? (double)(r.pack_cycles - r0.pack_cycles) / (r.packed - r0.packed) : 0,
                r.packed - r0.packed ? (double)(r.usb_cycles - r0.usb_cycles) / (r.packed - r0.packed) : 0, one + two ? two * 100u / (one + two) : 0u, n3, share, late);
     last = t; lost0 = g_lost; jumps0 = g_jumps; steps0 = g_steps; fields0 = V.fields; synced0 = V.synced; r0 = r;
+}
+
+/* Once a second while measure.h's flag is there. The first round only sets the counters' start */
+static void measure_report(int mhz, uint64_t t) {
+    static uint64_t last, jumps0, steps0, lat0;
+    static unsigned fields0, synced0, shown0, dropped0;
+    if (!measure_on()) { last = 0; return; }
+    if (last && (t - last < 1000000u || __atomic_load_n(&g_later.f[LATER_MEASURE].full, __ATOMIC_ACQUIRE))) return;
+    screen_stats_t d;
+    screen_stats(&d);
+    pthread_mutex_lock(&G.mu);          /* report() takes these too, but never runs with a status file */
+    const unsigned rows = G.n;
+    const double sum = G.sum, most = G.max;
+    G.n = G.tears = 0; G.sum = G.max = 0;
+    pthread_mutex_unlock(&G.mu);
+    const unsigned fields = V.fields, synced = V.synced, shown = g_out.shown, dropped = g_out.late + g_out.no_buffer + d.dropped;
+    const uint64_t lat = g_out.lat_sum, lat_max = g_out.lat_max;
+    g_out.lat_max = 0;
+    if (last) {
+        pthread_mutex_lock(&C.mu);
+        const int db = signal_db(g_peak[g_ant], g_peak_gain[g_ant]);
+        pthread_mutex_unlock(&C.mu);
+        const unsigned f = fields - fields0, sh = lat > lat0 ? shown - shown0 : 0;     /* rows add nothing to lat */
+        measure_t m = {
+            .at = time(NULL), .mhz = mhz, .pal = D.out_h == 288, .fields = f / ((t - last) / 1e6), .synced = f ? (synced - synced0) * 100 / f : 0,
+            .rows = rows > 0, .lat = rows ? sum / rows / 1e3 : sh ? (lat - lat0) / 1e3 / sh : NAN, .lat_max = rows ? most / 1e3 : sh ? lat_max / 1e3 : NAN,
+            .dropped = dropped - dropped0, .signal_db = db, .noise = g_steps - steps0 ? (g_jumps - jumps0) * 100.0 / (g_steps - steps0) : 0,
+        };
+        float p[4], max = 0;
+        for (int a = 0; a < 4; a++) { __atomic_load(&g_antnow[a], &p[a], __ATOMIC_RELAXED); if (p[a] > max) max = p[a]; }
+        const int four = (__atomic_load_n(&g_heard, __ATOMIC_RELAXED) >> 24 & 15u) == 15u && max > 0;
+        for (int a = 0; a < 4; a++) m.ant[a] = four ? db + 10 * log10(p[a] > max * 1e-6f ? p[a] / max : 1e-6) : NAN;
+        measure_row(g_measure.row, sizeof g_measure.row, &m);
+        later_call(LATER_MEASURE, measure_write);
+    }
+    last = t; jumps0 = g_jumps; steps0 = g_steps; lat0 = lat; fields0 = fields; synced0 = synced; shown0 = shown; dropped0 = dropped;
 }
 
 /* The adjuster's settings (../adjust.c) as it left them; its changes come over a socket (hud.c) */
@@ -1129,7 +1167,11 @@ int main(int argc, char **argv) {
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
     int h, v;
-    if (g_status) beside_status(g_clock, sizeof g_clock, "radio-clock");
+    if (g_status) {
+        beside_status(g_clock, sizeof g_clock, "radio-clock");
+        beside_status(g_measure.flag, sizeof g_measure.flag, "measure");
+        beside_status(g_measure.csv, sizeof g_measure.csv, "measure.csv");
+    }
     clock_read();
     pace_init(&G.p, skew_now(&g_skew));
     G.p.lock = g_chase && trim_open() == 0;
@@ -1222,7 +1264,7 @@ int main(int argc, char **argv) {
             if (!file && !fixed_flags && set.combine != combine) { flight_log("antennas: %s, the picture starts again", set.combine == 2 ? "all four combined" : set.combine ? "two combined" : "the best one"); rc = VIEW_RESTART; break; }
             if (!file && !fixed_flags && set.combine == 2 && set.cp_offload != cp_off) { flight_log("CP offload %s: the picture starts again", set.cp_offload ? "on" : "off"); rc = VIEW_RESTART; break; }
         }
-        if (g_status) flight_report(mhz, t, start);
+        if (g_status) { flight_report(mhz, t, start); measure_report(mhz, t); }
     }
 out:
     pthread_mutex_lock(&C.mu); C.end = 1; pthread_cond_broadcast(&C.cv); pthread_mutex_unlock(&C.mu);

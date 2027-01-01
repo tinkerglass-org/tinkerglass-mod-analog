@@ -113,6 +113,13 @@ Every picture also writes `radio.log` beside `analog.status`: every 10 s the fie
 the samples lost to the ring and to pauses, the fields with rows that came too late for the panel (clear and noisy
 ones apart), and each break of the stream with how long it was silent.
 
+For latency and range tests, an empty file `measure` beside it (`touch /data/tinkerglass/data/analog/measure`) turns on
+`measure.csv`: a row a second, off again when the file is removed. A restart does not remove it. `latency_ms` is the
+viewer's own, without the camera, the transmitter, the radio's constant delay or the panel's light: with `path` `rows` from
+a line on the air to its row on the panel, with `fields` from a field's last samples to the display's queue. `dropped`
+counts fields, `signal_db` is the level of `radio.log` and no RSSI, and `ant1_db` to `ant4_db` are filled only with all four
+antennas combined. Past 2 MB (some 7 hours) the file becomes `measure.csv.1`, in place of the one before.
+
 ### Power save
 
 Analog keeps the goggles awake (DJI's own idle timers would suspend the system under the picture), so on a desk they

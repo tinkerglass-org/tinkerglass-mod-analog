@@ -15,7 +15,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { LATER_STATUS, LATER_CLOCK, LATER_LOG, LATER_FLIGHT, LATER_READ, LATER_N };         /* each is filled by one thread only */
+enum { LATER_STATUS, LATER_CLOCK, LATER_LOG, LATER_FLIGHT, LATER_READ, LATER_MEASURE, LATER_N };         /* each is filled by one thread only */
 
 static struct {
     sem_t sem;
