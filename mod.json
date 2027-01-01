@@ -244,6 +244,13 @@
       "live": true,
       "help": "NTSC: less rainbow on the edges of the flight controller's OSD and on fine slanted detail (fences, branches); colour on such edges gets a little paler. PAL is unchanged. Applies at once."
     },
+    "wide_levels": {
+      "type": "bool",
+      "label": "Automatic levels",
+      "default": true,
+      "live": true,
+      "help": "For a camera whose bright parts are flat white: when its picture goes past the standard's white or black, all of it is drawn, a little darker as a whole. Learnt from the picture within half a second. Any other camera's picture is unchanged. Applies at once."
+    },
     "weak_recovery": {
       "type": "bool",
       "label": "Weak signal recovery",

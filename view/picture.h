@@ -21,6 +21,7 @@ typedef struct {
     int h;                      /* lines */
     int lower;                  /* its lines lie between (below) those of the other field */
     uint64_t t_us;              /* when its last samples arrived */
+    uint8_t osd_white, osd_black;       /* what OSD_WHITE and OSD_BLACK are drawn as; 0, 0: themselves */
     uint8_t noise[FIELD_H];     /* per line, the decoder's line_noise */
     uint8_t tip[FIELD_H];       /* per line, the decoder's tip_noise: the picture's noise in luma codes, x4; field_calm smooths it for field_grain */
     uint8_t click[FIELD_H][FIELD_W / 8];    /* per line, the decoder's click marks, a bit a pixel */
@@ -71,6 +72,8 @@ void field_calm(calm_t *m, field_t *f, int line0, int line1);     /* lines in or
 extern int g_calm;                      /* 0: no mixing with the frame before (the setting temporal_filter) */
 extern int g_hold_lost;                 /* the setting hold_lost_lines */
 
+#define OSD_WHITE 225                   /* the text is brighter than nearly all of a camera's picture, */
+#define OSD_BLACK 80                    /* and has a black edge in the same line */
 /* The flight controller's OSD chip draws its text one line higher in every lower field, although the
  * field lies only half a line lower: scaled like the camera's picture, the text shakes by half a
  * line. So blocks with text in them (hard white next to black) are placed by the chip's rule.

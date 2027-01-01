@@ -190,8 +190,6 @@ static void across3(const uint8_t *src, int in, uint8_t *dst) {
 #endif
 }
 
-#define OSD_WHITE 225                   /* the text is brighter than nearly all of a camera's picture, */
-#define OSD_BLACK 80                    /* and has a black edge in the same line */
 #define OSD_SURE  16
 
 PER_WIDTH void find_text(scaler_t *s, int l, int width) {
@@ -295,8 +293,8 @@ void picture_begin(scaler_t *s, const field_t *f) {
     if (s->taps_h != f->h || s->taps_out_h != g_height) build_taps(s, f->h, g_height);
     s->h = f->h;
     s->lower = f->lower;
-    s->osd_white = OSD_WHITE;
-    s->osd_black = OSD_BLACK;
+    s->osd_white = f->osd_white ? f->osd_white : OSD_WHITE;
+    s->osd_black = f->osd_white ? f->osd_black : OSD_BLACK;
 }
 
 /* Field line l across into its place in the ring */
@@ -749,8 +747,8 @@ static void tone_colour(uint8_t *c, int n, int gain) {
 
 void field_tone(scaler_t *s, const tone_t *t, field_t *f, int line0, int line1) {
     if (!t->on) return;
-    s->osd_white = tone_luma(t, OSD_WHITE);
-    s->osd_black = tone_luma(t, OSD_BLACK);
+    s->osd_white = tone_luma(t, f->osd_white ? f->osd_white : OSD_WHITE);
+    s->osd_black = tone_luma(t, f->osd_white ? f->osd_black : OSD_BLACK);
     for (int l = line0; l < line1; l++) {
         if (t->c != 128 || t->k != 64) tone_line(f->y[l], FIELD_W, t->c, t->k);
         if (t->s != 64) for (int p = 0; p < 2; p++) tone_colour(f->c[p][l], FIELD_W / 2, t->s);

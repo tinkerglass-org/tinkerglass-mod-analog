@@ -383,6 +383,8 @@ static void field_begin(void) {
         V.f = &P.f[V.slot];
         V.f->h = D.out_h == 288 ? 288 : 240;
         V.f->lower = lower;
+        V.f->osd_white = (uint8_t)cvbs_drawn_code(&D, OSD_WHITE);
+        V.f->osd_black = (uint8_t)cvbs_drawn_code(&D, OSD_BLACK);
         P.lines[V.slot] = 0; P.state[V.slot] = GROWING;
         P.begun++;
         pthread_cond_broadcast(&P.cv);
@@ -435,6 +437,7 @@ static void field_end(uint64_t t_us) {
     if (!clear || !K.done) K.have = 0;
     if (g_bad == GONE_AFTER) {
         K.r.n = 0;
+        cvbs_levels_forget(&D);
         pthread_mutex_lock(&G.mu);
         pace_new(&G.p);
         pthread_mutex_unlock(&G.mu);
@@ -1125,6 +1128,7 @@ int main(int argc, char **argv) {
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
     D.no_weak = !set.weak_picture;
     D.xc_on = set.cross_colour;
+    D.wl_on = set.wide_levels;
     D.late_core = g_calm;
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
@@ -1214,6 +1218,7 @@ int main(int argc, char **argv) {
                 settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
                 D.no_weak = !set.weak_picture;
                 D.xc_on = set.cross_colour;
+                D.wl_on = set.wide_levels;
                 D.late_core = g_calm;
             }
             later_call(LATER_READ, settings_fetch);

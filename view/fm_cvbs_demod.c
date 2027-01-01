@@ -1711,6 +1711,122 @@ static void cross_colour(fm_cvbs_demod_t *d, int cn, const int16_t *yb, int yn, 
     d->xc_valid = 1;
 }
 
+/* ---- A camera beyond the standard's levels ----
+ * White is 2.5 sync heights over blanking (PAL: 2.33), and some cameras and transmitters send the picture larger than
+ * that: its bright parts were cut off flat. So the picture's darkest and brightest 5 % are looked for, and where
+ * they lie outside the standard's range, by more than the overshoot of a usual picture's OSD text (to 13 % of a field, on recordings), the
+ * range that is drawn grows to them. It goes back slowly, to the most the last ten seconds needed, so that the sun or another
+ * camera does not leave the picture dark, and never below the standard's: a dull scene is dull. Taken from the picture field by
+ * field, for the fields after it: no delay. The colour is left alone, as its size goes by the burst. The percentiles and the growing range are fpvDROID's idea (Auburn), written anew. */
+#define WL_WHITE     0.20f      /* that much over white, or under black, is taken for overshoot */
+#define WL_BLACK     0.05f
+#define WL_WHITE_MAX 0.80f
+#define WL_BLACK_MAX 0.10f
+#define WL_STEP      0.125f     /* of the way a field */
+#define WL_BACK      0.004f     /* the same on the way back: about 4 s */
+#define WL_WINDOW    600        /* clean fields: how long a range is kept that nothing needs */
+#define WL_LINES     60         /* clean ones a field must have */
+#define WL_POINTS    64
+#define WL_SHARE     5          /* per cent. An OSD's white is far over a picture's: Betaflight's start logo is 1.2 % of the picture */
+#define WL_NOISE     16.0f      /* tip_noise of a line still counted: 4 codes, far less than WL_WHITE */
+static float wl_level(const fm_cvbs_demod_t *d, unsigned n, int from_top)
+{
+    const int bins = (int)(sizeof d->wl_hist / sizeof *d->wl_hist);
+    unsigned c = 0;
+    int i = 0;
+    for (; i < bins - 1; i++) if ((c += d->wl_hist[from_top ? bins - 1 - i : i]) > n) break;
+    return ((float)(from_top ? bins - 1 - i : i) + 0.5f) * 0.02f - 0.5f;
+}
+
+/* What was measured, not the range learnt */
+static void wide_drop(fm_cvbs_demod_t *d)
+{
+    d->wl_lines = d->wl_bad = d->wl_have = 0;
+    memset(d->wl_hist, 0, sizeof d->wl_hist);
+}
+
+void cvbs_levels_forget(fm_cvbs_demod_t *d)
+{
+    wide_drop(d);
+    d->wl_black = d->wl_over = d->wl_need_b = d->wl_need_w = d->wl_max_b = d->wl_max_w = 0.0f;
+    d->wl_n = 0;
+}
+
+/* One end of the range, both counted away from the standard's: `now` is what these two fields need */
+static float wide_step(float at, float now, float need)
+{
+    if (now > at) return at + WL_STEP * (now - at);
+    if (need < at) at += WL_BACK * (need - at);
+    return at < 0.005f ? 0.0f : at;
+}
+
+static void wide_field(fm_cvbs_demod_t *d)
+{
+    if (d->wl_lines >= WL_LINES && d->wl_bad * 8 < d->wl_lines) {
+        const unsigned n = (unsigned)(d->wl_lines * WL_POINTS * WL_SHARE) / 100u;
+        const float lo = wl_level(d, n, 0), hi = wl_level(d, n, 1);
+        if (d->wl_have) {               /* what two fields in a row have: not a flash */
+            float b = -(lo > d->wl_lo ? lo : d->wl_lo), w = (hi < d->wl_hi ? hi : d->wl_hi) - 1.0f;
+            b = b <= WL_BLACK ? 0.0f : b > WL_BLACK_MAX ? WL_BLACK_MAX : b;
+            w = w <= WL_WHITE ? 0.0f : w > WL_WHITE_MAX ? WL_WHITE_MAX : w;
+            if (b > d->wl_max_b) d->wl_max_b = b;
+            if (w > d->wl_max_w) d->wl_max_w = w;
+            if (d->wl_max_b > d->wl_need_b) d->wl_need_b = d->wl_max_b;
+            if (d->wl_max_w > d->wl_need_w) d->wl_need_w = d->wl_max_w;
+            if (++d->wl_n >= WL_WINDOW) {
+                d->wl_need_b = d->wl_max_b; d->wl_need_w = d->wl_max_w;
+                d->wl_max_b = d->wl_max_w = 0.0f; d->wl_n = 0;
+            }
+            d->wl_black = -wide_step(-d->wl_black, b, d->wl_need_b);
+            d->wl_over = wide_step(d->wl_over, w, d->wl_need_w);
+        }
+        d->wl_lo = lo; d->wl_hi = hi; d->wl_have = 1;
+    } else d->wl_have = 0;
+    d->wl_lines = d->wl_bad = 0;
+    memset(d->wl_hist, 0, sizeof d->wl_hist);
+}
+
+/* Line y, `act` its n samples of picture. The decoder's lines come in order; one that is not after the last begins a field */
+static void wide_levels(fm_cvbs_demod_t *d, int y, int is_pal, const int16_t *act, int n, float blank, float inv_span, float tip4)
+{
+    if (is_pal != d->wl_pal) { d->wl_pal = is_pal; cvbs_levels_forget(d); }
+    if (y <= d->wl_y) wide_field(d);
+    d->wl_y = y;
+    if (!(y & 1)) return;
+    if (!d->hsync_locked || d->missed_hsync || d->line_noise[y] >= LEVEL_CLEAN_NOISE || d->line_lost[y] || d->wk || tip4 > WL_NOISE) { d->wl_bad++; return; }
+    d->wl_lines++;
+    /* the mean of about a period of the subcarrier: what is left of the colour is less than the overshoot let through */
+    const int box = is_pal ? 3 : 4, wide = d->sample_rate_hz > 22000000u ? 2 * box : box, room = n - n / 12 - wide;
+    const float k = 50.0f * inv_span / ((float)wide * Q13_F), off = 25.0f - 50.0f * blank * inv_span;
+    for (int j = 0; j < WL_POINTS; j++) {
+        const int16_t *p = act + n / 24 + room * j / (WL_POINTS - 1);
+        int s = 0;
+        for (int i = 0; i < wide; i++) s += p[i];
+        const float v = (float)s * k + off;
+        d->wl_hist[v < 0.0f ? 0 : v > 127.0f ? 127 : (int)v]++;
+    }
+}
+
+int cvbs_drawn_code(const fm_cvbs_demod_t *d, int code)
+{
+    if (!d->wl_on) return code;
+    const float v = 16.0f + ((float)(code - 16) - 219.0f * d->wl_black) / (1.0f + d->wl_over - d->wl_black);
+    return (int)(v + 0.5f);
+}
+
+static void luma_scale(px_cfg_t *pc, float black, float inv_span)
+{
+    const float b = black * Q13_F;
+    pc->blank = (int16_t)sat16((int32_t)(b < 0.0f ? b - 0.5f : b + 0.5f));
+    /* Q13 radians -> Q6 pixel units: 255 * 64 / (span * 8192), as mantissa * 2^sy */
+    float gy = (255.0f * 64.0f / Q13_F) * inv_span;
+    int sy = 0;
+    while (gy >= 1.0f && sy < 12) { gy *= 0.5f; sy++; }
+    const int32_t q = (int32_t)(gy * 32768.0f + 0.5f);
+    pc->sy = sy;
+    pc->my = (int16_t)(q > 32767 ? 32767 : q);
+}
+
 static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, float frac)
 {
     const int is_pal = (d->detected_std == CVBS_STD_PAL);
@@ -2027,6 +2143,10 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     d->line_core[y]   = d->wk_core;
     if (d->wk) d->tip_noise[y] = (uint8_t)(d->tip_noise[y] * d->wk_tip / 256);   /* grey lines' notch filter is as narrow */
 
+    if (d->wl_on) wide_levels(d, y, is_pal, act, yn, blank_avg, inv_video_span, tip4);
+    const float wl_gain = d->wl_on ? 1.0f / (1.0f + d->wl_over - d->wl_black) : 1.0f;
+    if (d->wl_on) d->tip_noise[y] = (uint8_t)((float)d->tip_noise[y] * wl_gain);     /* it is in the codes that are drawn */
+
     px_cfg_t pc;
     pc.base  = d->px_base[si][ph];
     pc.idx   = d->px_idx[si][ph];
@@ -2034,18 +2154,10 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     pc.cbase = d->pc_base[si];
     pc.cidx  = d->pc_idx[si];
     pc.simd  = d->px_simd[si];
-    {
-        /* Black is the blanking level in NTSC too: FPV cameras send no 7.5 IRE setup, and taking it off cut their shadows */
-        const float b = blank_avg * Q13_F;
-        pc.blank = (int16_t)sat16((int32_t)(b < 0.0f ? b - 0.5f : b + 0.5f));
-        /* Q13 radians -> Q6 pixel units: 255 * 64 / (span * 8192), as mantissa * 2^sy */
-        float gy = (255.0f * 64.0f / Q13_F) * inv_video_span;
-        int sy = 0;
-        while (gy >= 1.0f && sy < 12) { gy *= 0.5f; sy++; }
-        const int32_t q = (int32_t)(gy * 32768.0f + 0.5f);
-        pc.sy = sy;
-        pc.my = (int16_t)(q > 32767 ? 32767 : q);
-    }
+    /* Black is the blanking level in NTSC too: FPV cameras send no 7.5 IRE setup, and taking it off cut their shadows */
+    luma_scale(&pc, blank_avg, inv_video_span);
+    const px_cfg_t std = pc;        /* cross_colour's thresholds are in the standard's codes */
+    if (d->wl_on) luma_scale(&pc, blank_avg + d->wl_black * video_span, inv_video_span * wl_gain);
 #ifdef CVBS_OUT_YUV
     const px_out_t row = { d->out_y[y], d->out_c[0][y], d->out_c[1][y] };
 #else
@@ -2109,7 +2221,7 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     int16_t dr[CVBS_CHROMA_MAX], dg[CVBS_CHROMA_MAX], db[CVBS_CHROMA_MAX];
     chroma_line(act - d->c_dec, &cc, dr, dg, db);
     if (d->wk) weak_chroma(d, cn, d->line_colour[y] != 0, dr, dg, db);
-    if (d->xc_on && !is_pal && !d->wk) cross_colour(d, cn, yb, yn, &pc, dr, dg, db);
+    if (d->xc_on && !is_pal && !d->wk) cross_colour(d, cn, yb, yn, &std, dr, dg, db);
     for (int i = cn; i < cn + 8; i++) dr[i] = dg[i] = db[i] = 0;
     d->pal_prev_line  = d->line_ctr;
     d->pal_prev_valid = 1;
@@ -3130,6 +3242,7 @@ int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
         d->v_locked = 0;
         d->v_have = 0;
         rem = 0.0;
+        if (count / 3u >= d->sample_rate_hz) cvbs_levels_forget(d);    /* the caller counts no fields here: its own 3 s never pass */
     } else {
         /* V-sync is detected every half-line-odd field period, a fixed part of a line
          * after the line start: the ones that fell into the gap restart the numbering as a
@@ -3162,6 +3275,7 @@ int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
         }
     }
     d->line_ctr += whole;
+    if (fields || !d->hsync_locked) wide_drop(d);       /* two fields with a gap between are not two in a row */
 
     /* Restart the buffer `rem` samples into a line. That line's beginning was not
      * received: it is timed but not decoded. */

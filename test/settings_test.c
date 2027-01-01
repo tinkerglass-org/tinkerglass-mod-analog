@@ -59,9 +59,11 @@ int main(void) {
     CHECK(s.grain == 1);
     CHECK(s.hud_side == 3 && s.hud_vpos == 2 && s.hud_size == 1);
     CHECK(s.cp_offload == TG_CAPS_CP);
-    CHECK(s.cross_colour == 1);
+    CHECK(s.cross_colour == 1 && s.wide_levels == 1);
     s = from("cross_colour=0\n");
     CHECK(s.cross_colour == 0 && s.weak_recovery == 1);
+    s = from("wide_levels=0\n");
+    CHECK(s.wide_levels == 0);
     s = from("cp_offload=0\n");
     CHECK(s.cp_offload == 0);
     s = from("record_fields=1\nbandwidth=20 MHz\nclick_filter=Off\ntemporal_filter=0\n");
