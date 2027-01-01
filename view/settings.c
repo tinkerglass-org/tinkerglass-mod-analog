@@ -39,6 +39,7 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->flywheel = 1;
     s->hold_lost = 1;
     s->cp_offload = TG_CAPS_CP;
+    s->osd_steady = 0;
     s->hud_side = 3;                    /* Center */
     s->hud_vpos = 2;                    /* Top */
     s->hud_size = 1;                    /* Medium */
@@ -66,6 +67,7 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "grain_filter")) s->grain = on(v, 1);
         if (!strcmp(line, "cp_offload")) s->cp_offload = TG_CAPS_CP ? on(v, 1) : 0;
         if (!strcmp(line, "cross_colour")) s->cross_colour = on(v, 1);
+        if (!strcmp(line, "osd_steady")) s->osd_steady = on(v, 0);
         if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 3);
         if (!strcmp(line, "hud_vpos")) s->hud_vpos = choice(v, HUD_VPOS, 2);
         if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);

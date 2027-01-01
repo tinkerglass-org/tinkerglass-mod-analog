@@ -1125,6 +1125,8 @@ int main(int argc, char **argv) {
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
     D.no_weak = !set.weak_picture;
     D.xc_on = set.cross_colour;
+    g_osd_hold = set.osd_steady ? OSD_HOLD_REACH : 0;
+    g_osd_blend = set.osd_steady;
     D.late_core = g_calm;
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
@@ -1214,6 +1216,8 @@ int main(int argc, char **argv) {
                 settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
                 D.no_weak = !set.weak_picture;
                 D.xc_on = set.cross_colour;
+                g_osd_hold = set.osd_steady ? OSD_HOLD_REACH : 0;
+                g_osd_blend = set.osd_steady;
                 D.late_core = g_calm;
             }
             later_call(LATER_READ, settings_fetch);

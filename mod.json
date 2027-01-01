@@ -265,6 +265,13 @@
       "live": true,
       "help": "On a weak link the decoder narrows its bandwidth as the noise grows: much less grain and colour confetti, softer detail and paler colour on small things. A strong picture is unchanged. Applies at once."
     },
+    "osd_steady": {
+      "type": "bool",
+      "label": "Steady OSD",
+      "default": false,
+      "live": true,
+      "help": "Holds standing OSD text (the crosshair, icons and numbers that do not move) in place from field to field, so it stops the field-rate bob the flight-controller's half-line text shift gives it. The moving picture is unchanged. NTSC and PAL. Applies at once."
+    },
     "sync_flywheel": {
       "type": "bool",
       "label": "Sync flywheel",
