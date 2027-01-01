@@ -38,6 +38,8 @@ static void ui_run(void)
 static int fake_analog = 1;
 int stock_ui_analog(void) { return fake_analog; }
 int stock_ui_flying(void) { return 0; }
+static int fake_radio;
+void stock_ui_radio(int ours) { fake_radio = ours; }
 int stock_ui_type_known(void) { return 1; }
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message) { (void)analog; (void)connecting; (void)hud_battery; (void)message; }
 void stock_ui_refuse_later(const char *why) { (void)why; }
@@ -184,6 +186,27 @@ int main(void)
 {
     entry_run_paths(&(tg_host){ .path = fake_run_path }, "/data/test");
     CHECK(!strcmp(g_out, "/run/test/service.log"), "service output belongs to the session");
+    /* ---- the radio's link: our radio's "linked" is none, everything else and DJI's own radio pass ---- */
+    CHECK(stock_ui_link(1, LINK_YES) == LINK_NO, "ours says linked: DJI's UI hears not linked");
+    CHECK(stock_ui_link(0, LINK_YES) == LINK_YES, "DJI's radio: a real link");
+    CHECK(stock_ui_link(1, 5) == 5 && stock_ui_link(1, LINK_NO) == LINK_NO && stock_ui_link(1, 0xff) == 0xff, "the rest passes");
+    {
+        /* a killed service leaves its mark, and the radio is still ours; one from before a restart is stale */
+        char boot[64] = "";
+        snprintf(g_radio, sizeof g_radio, "/tmp/tg-radio-mark-%d", (int)getpid());
+        CHECK(!radio_ours(), "no mark: DJI's radio");
+        read_file("/proc/sys/kernel/random/boot_id", boot, sizeof boot);
+        for (int stale = 0; stale < 2; stale++) {
+            FILE *f = fopen(g_radio, "w");
+            if (f) { fputs(stale ? "another start\n" : boot, f); fclose(f); }
+            CHECK(radio_ours() == !stale, "only this start's mark counts");
+            stock_ui_step();
+            CHECK(fake_radio == !stale, "the UI's side is told");
+        }
+        unlink(g_radio);
+        g_radio[0] = 0;
+    }
+
     /* ---- freshness: analog-enter qualifies the command ---- */
     CHECK(test_decide("", 0, 0) == E_LIST, "fresh, nothing remembered: open matrix");
     CHECK(test_decide("", 0, ENTER_FRESH_MS) == E_LIST, "exactly 5 s is still fresh");

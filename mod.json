@@ -54,6 +54,7 @@
     "records what the goggles show with their own recorder while analog is on, also on two pushes of Back, when another mod asks for it or, if set, by itself",
     "sets DJI's recorder to the camera's frame rate for each analog recording and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
     "changes one instruction in the memory of DJI's media service during an analog recording, so that it records every field (60 or 50 a second), and puts it back after",
+    "has the radio answer that an aircraft is linked while analog and USB live view are on, so that the goggles send their picture over USB",
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
     "moves the panel's pixel clock by up to 250 millionths through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
     "keeps the goggles awake while analog is on",
@@ -306,6 +307,13 @@
       "default": true,
       "live": true,
       "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. Off: the Goggles 3's antennas in the headband are not used. The picture starts again within a second."
+    },
+    "usb_live_view": {
+      "type": "bool",
+      "label": "USB live view",
+      "default": false,
+      "live": true,
+      "help": "Sends the analog picture to a phone or computer connected by USB, for apps that show DJI's live view. Applies the next time analog starts."
     },
     "power_save": {
       "type": "enum",

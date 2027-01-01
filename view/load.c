@@ -298,7 +298,33 @@ static int reset(int ms) { return reset_line(ms, 0); }
 static int idle_is(int tty, int ours) { return word_is(tty, TG_CP_IDLE_AT, ours ? TG_CP_IDLE_OURS : TG_CP_IDLE_ORIG); }
 static int idle_set(int tty, int ours) { return set_word(tty, TG_CP_IDLE_AT, ours ? TG_CP_IDLE_OURS : TG_CP_IDLE_ORIG); }
 
-static int start_with(const uint8_t *hook, size_t n, const uint8_t *cp, size_t cp_n) {
+/* usb_live_view: dji_sys gives DJI's app the picture over USB only while the radio answers "linked" (06/2f). One word of
+ * that answer is changed; the link itself is not. Without it the picture on the goggles is the same, so
+ * only a word that is neither DJI's nor ours stops the start. */
+static int link_answer(int tty) {
+#if TG_RADIO_LINK_ANSWER_AT
+    if (!word_is(tty, TG_RADIO_LINK_ANSWER_AT, TG_RADIO_LINK_ANSWER_STOCK)) {
+        fprintf(stderr, "radio: unknown link answer, no USB live view\n");
+        return 0;
+    }
+    if (set_word(tty, TG_RADIO_LINK_ANSWER_AT, TG_RADIO_LINK_ANSWER_OURS) == 0 &&
+        word_is(tty, TG_RADIO_LINK_ANSWER_AT, TG_RADIO_LINK_ANSWER_OURS)) {
+        fprintf(stderr, "radio: USB live view on\n");
+        return 0;
+    }
+    if (word_is(tty, TG_RADIO_LINK_ANSWER_AT, TG_RADIO_LINK_ANSWER_STOCK)) {
+        fprintf(stderr, "radio: the link answer did not change, no USB live view\n");
+        return 0;
+    }
+    return fail("the link answer is in an unknown state");
+#else
+    (void)tty;
+    fprintf(stderr, "radio: no USB live view on these goggles\n");
+    return 0;
+#endif
+}
+
+static int start_with(const uint8_t *hook, size_t n, const uint8_t *cp, size_t cp_n, int usb_live) {
     char o[1024];
     int fd = usb_wait(0x2ca3, 0x0040, 8000);
     if (fd < 0) return fail("it did not come up after the reset");
@@ -382,6 +408,7 @@ static int start_with(const uint8_t *hook, size_t n, const uint8_t *cp, size_t c
 #if TG_CAL_QUICK_DC_AT
     if (set_word(tty, TG_CAL_QUICK_DC_AT, TG_CAL_QUICK_DC_OURS) < 0 || !word_is(tty, TG_CAL_QUICK_DC_AT, TG_CAL_QUICK_DC_OURS)) { fail("the quick DC correction stays on"); goto out; }
 #endif
+    if (usb_live && link_answer(tty) < 0) goto out;
     if (set_word(tty, START_SLOT, HOOK_AT | 1) < 0 || !word_is(tty, START_SLOT, HOOK_AT | 1)) goto out;
     for (size_t i = 0; i < sizeof LK_AFTER_DATA / sizeof *LK_AFTER_DATA; i++)
         if (console(tty, o, sizeof o, "mb 0x%x 0x06", LK_AFTER_DATA[i]) < 0) goto out;
@@ -409,7 +436,7 @@ int radio_stock(int wait) {
 
 int radio_hold(void) { return reset_line(1000, 1); }
 
-int radio_load(const char *path, const volatile int *stop) {
+int radio_load(const char *path, int usb_live, const volatile int *stop) {
     size_t n, cp_n = 0;
     uint8_t *hook = slurp(path, HOOK_MAX, &n);
     if (!hook) return -1;
@@ -429,9 +456,9 @@ int radio_load(const char *path, const volatile int *stop) {
     g_stop = stop;
     if (n < HOOK_MIN) { free(hook); free(cp); return fail("%s is no hook", path); }
     if (agent(0, AGENT_MS) < 0) { free(hook); free(cp); return fail("the stock service does not stop"); }   /* radio_stock() follows */
-    int r = reset(2000) < 0 ? -1 : start_with(hook, n, cp, cp_n), fd = -1;
+    int r = reset(2000) < 0 ? -1 : start_with(hook, n, cp, cp_n, usb_live), fd = -1;
     if (r == START_RETRY_NO_CP && !stopped())
-        r = reset(2000) < 0 ? -1 : start_with(hook, n, NULL, 0);
+        r = reset(2000) < 0 ? -1 : start_with(hook, n, NULL, 0, usb_live);
     free(hook);
     free(cp);
     if (r == 0 && (fd = usb_wait(0x2ca3, 0x1020, 10000)) < 0 && !stopped()) r = fail("it did not start with the hook");

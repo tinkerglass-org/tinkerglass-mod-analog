@@ -21,8 +21,10 @@
  *                       nothing, so the aircraft's own tile would not lead back
  *   another aircraft    once confirmed, the radio goes digital first and the
  *                       stock switch, which talks to it, follows
+ *   the radio's link    stays "not linked" to the UI when usb_live_view has
+ *                       the radio say otherwise (view/load.c)
  *
- * The functions below are exported by libew_gls.so and called through its PLT
+ * The functions below are exported by libew_gls.so and libapp_util.so and called through its PLT
  * or GOT, so these definitions are found first; each calls the stock one.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -70,14 +72,26 @@ static int is_note(const void *n, int kind, int code)
 
 static const tg_host *H;
 static const tg_display_api *g_display, *g_overlay;    /* g_overlay: with overlay_shown, NULL with an older core */
-static volatile int g_on, g_pending;
+static volatile int g_on, g_pending, g_radio_ours;
 static void *volatile g_root;
 static int g_row = -1;
 
 int stock_ui_analog(void) { return __atomic_load_n(&g_on, __ATOMIC_RELAXED); }
 void stock_ui_row(int row) { g_row = row; }
+void stock_ui_radio(int ours) { __atomic_store_n(&g_radio_ours, ours, __ATOMIC_RELAXED); }
 
 /* ---- what the UI calls ---------------------------------------------------- */
+
+/* HdvtManager::modemRequestState(unsigned char &): asks the radio, about every 0.7 s. "Linked" would have the UI ask the
+ * aircraft for its versions and set its camera */
+EXPORT _Bool _ZN11HdvtManager17modemRequestStateERh(void *self, uint8_t *state)
+{
+    REAL(_Bool, _ZN11HdvtManager17modemRequestStateERh, void *, uint8_t *);
+    if (!real) { *state = 0xff; return 0; }
+    const _Bool ok = real(self, state);
+    if (ok) *state = stock_ui_link(__atomic_load_n(&g_radio_ours, __ATOMIC_RELAXED), *state);
+    return ok;
+}
 
 static void (*g_set_visible)(void *, unsigned char);
 static void *(*g_new_str)(const char *);

@@ -23,6 +23,15 @@ void stock_ui_start(const tg_host *host);
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message);
 /* Any thread */
 int stock_ui_analog(void);
+/* From the entry worker: the radio runs our program, whether or not its service still does */
+void stock_ui_radio(int ours);
+/* The radio's answer to "is an aircraft linked?" (06/2f). With usb_live_view our radio says yes, for dji_sys; to DJI's
+ * UI it stays the no that it is: no aircraft can be linked to it. */
+enum { LINK_YES = 4, LINK_NO = 6 };
+static inline uint8_t stock_ui_link(int radio_ours, uint8_t state)
+{
+    return radio_ours && state == LINK_YES ? LINK_NO : state;
+}
 /* Any thread: runs fn on the UI thread; -1: not now */
 int stock_ui_post(void (*fn)(void *), void *arg);
 /* until: how long a lost link still counts. A short gap must not open the way, a lost aircraft not close it for good. */

@@ -10,8 +10,8 @@
 #define ANALOG_LOAD_H
 
 /* Restarts the radio with the hook (several seconds). 0, or -1 (also when *stop becomes nonzero): then
- * the radio is to be restarted stock. */
-int radio_load(const char *hook, const volatile int *stop);
+ * the radio is to be restarted stock. usb_live: it answers "linked" when asked for its aircraft. */
+int radio_load(const char *hook, int usb_live, const volatile int *stop);
 /* Restarts the radio as the goggles do it themselves; wait: until it is back. */
 int radio_stock(int wait);
 /* Holds the radio in reset, out of its firmware and off USB, with DJI's service still stopped. radio_load() and

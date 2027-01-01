@@ -19,14 +19,16 @@ static _Atomic int g_up = 1000000;      /* ms since the goggles' start */
 static _Atomic int g_arms;      /* an O4 aircraft is armed while a load fails */
 static void file(const char *name, const char *text);
 static _Atomic int g_linked;    /* the hook answers, but the radio went its own way */
+static _Atomic int g_usb_live = -1;     /* what the last load was asked for */
 static _Atomic int g_hooked, g_loads, g_stocks, g_load_fails, g_load_ms = 5;
 static _Atomic int g_holds, g_held, g_hold_fails, g_hold_tries;      /* the radio held in reset: no hook answers until a load or the stock restart */
 static volatile int g_quit;
 static char g_dir[64];
 void logstamp_child(void) {}
 int radio_hooked(void) { return g_hooked; }
-int radio_load(const char *hook, const volatile int *stop) {
+int radio_load(const char *hook, int usb_live, const volatile int *stop) {
     (void)hook;
+    g_usb_live = usb_live;
     g_loads++; g_hooked = 0; g_held = 0;
     for (int i = 0; i < g_load_ms; i++) { usleep(1000); if (*stop) return -1; }
     if (g_load_fails) { g_load_fails--; g_hooked = g_linked; if (g_arms) file("flying", ""); return -1; }
@@ -556,6 +558,25 @@ static void module_that_stays_is_no_reason_to_stop(void) {
     g_quiet_fails = 0;
 }
 
+/* usb_live_view goes into the radio when it is loaded, not while a picture runs */
+static void usb_live_view_is_the_next_loads(void) {
+    file("settings.conf", "usb_live_view=1\n");
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    CHECK(g_usb_live == 1 && g_loads == 1);
+    file("settings.conf", "usb_live_view=0\n");
+    file("analog.cmd", R6);
+    CHECK(until("analog.status", "name=R6"));
+    CHECK(g_usb_live == 1 && g_loads == 1);
+    end();
+    CHECK(g_stocks == 1);
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    CHECK(g_usb_live == 0 && g_loads == 1);
+    end();
+    gone("settings.conf");
+}
+
 /* ---- the radio's park (load.c radio_hold, ddr.c) ---- */
 static void request(int on) {
     if (on) file(TG_POWER_REQUEST_FILE, "");
@@ -805,6 +826,7 @@ int main(int argc, char **argv) {
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     narrow_after_wide_gets_a_fresh_radio(); search_without_samples_gets_a_fresh_radio();
     module_is_quiet_while_analog_is_on(); module_is_left_to_the_updater_at_the_start(); module_comes_back_after_a_killed_service();
+    usb_live_view_is_the_next_loads();
     module_comes_back_for_an_armed_aircraft(); module_that_stays_is_no_reason_to_stop();
     without_a_park_no_crash_handler(); a_crash_while_parked_puts_ddr_back_and_chains();   /* before this process parks: the handler goes in once */
     park_and_back(); parked_goggles_leave_for_digital(); a_parked_status_names_the_channel_and_is_written(); a_radio_whose_load_failed_is_not_parked(); a_search_unparks();

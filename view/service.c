@@ -410,7 +410,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             const int wide = want.what == W_VIEW && set.wide;   /* a search is always 10 MHz (radio.h) */
             if (stock || unfit || fails >= 2 || !radio_hooked() || (spent && !wide)) {
                 say(spent && !wide ? "loading the radio again for 10 MHz" : "loading the radio");
-                if ((unfit = radio_load(hook, stop) < 0)) {
+                if ((unfit = radio_load(hook, set.usb_live, stop) < 0)) {
                     if (*stop) break;
                     if (++fails >= MAX_FAILS) { rc = 1; break; }
                     continue;

@@ -59,6 +59,9 @@ int main(void) {
     CHECK(s.grain == 1);
     CHECK(s.hud_side == 3 && s.hud_vpos == 2 && s.hud_size == 1);
     CHECK(s.cp_offload == TG_CAPS_CP);
+    CHECK(s.usb_live == 0);
+    s = from("usb_live_view=1\n");
+    CHECK(s.usb_live == 1);
     CHECK(s.cross_colour == 1);
     s = from("cross_colour=0\n");
     CHECK(s.cross_colour == 0 && s.weak_recovery == 1);

@@ -1,7 +1,7 @@
 {
   "$comment": "The analog mod's own values; docs/mods.md \"A mod's own contract\".",
   "radio": {
-    "$comment": "The radio's receive hook and the boot loader tables view/load.c writes before it starts (view/load.c, hook/hook.c). Addresses are the boot loader's view of the radio's memory. Every band entry is checked against its stock word before writing; a stock word of 0 means not known on that platform: it is logged, not checked. zv300's were read from a freshly loaded radio (01.00.1500, 2026-12-29). Symbols are the application firmware's Thumb-2 functions (bit 0 set); 0x6110bcc9/ca..d1 are the boot loader's jump table by partition (mb address 0x06 = start the firmware). zv902 = Goggles 3 fw 01.00.1600; zv300 = Goggles N3 fw 01.00.1500.",
+    "$comment": "The radio's receive hook and the boot loader tables view/load.c writes before it starts (view/load.c, hook/hook.c). Addresses are the boot loader's view of the radio's memory. Every band entry is checked against its stock word before writing; a stock word of 0 means not known on that platform: it is logged, not checked. zv300's were read from a freshly loaded radio (01.00.1500, 2026-12-29). Symbols are the application firmware's Thumb-2 functions (bit 0 set); 0x6110bcc9/ca..d1 are the boot loader's jump table by partition (mb address 0x06 = start the firmware). zv902 = Goggles 3 fw 01.00.1600; zv300 = Goggles N3 fw 01.00.1500. link_answer: the word that gives the radio's answer to 06/2f, made 'linked' (4) for usb_live_view; 0 = not known on that platform. movs r0, #6 ('not linked') becomes movs r0, #4 (zv902: read in a running radio, 2026-12-27; zv300: read in a freshly loaded radio, 01.00.1500, 2026-12-30).",
     "hook_at": 331776,
     "hook_max": 24576,
     "hook_min": 1024,
@@ -9,6 +9,9 @@
     "lk_after_ap": 1628486857,
     "lk_after_data": [1628486858, 1628486859, 1628486860, 1628486861, 1628486862, 1628486864, 1628486865],
     "start_slot": { "zv902": 2200, "zv300": 2208 },
+    "link_answer_at": { "zv902": 92804, "zv300": 92804 },
+    "link_answer_stock": { "zv902": 4169998342, "zv300": 4169998342 },
+    "link_answer_ours": { "zv902": 4169998340, "zv300": 4169998340 },
     "start_word": { "zv902": 42533, "zv300": 142737 },
     "band_addr": {
       "zv902": [1896116344, 1896116356, 1896116360, 1896116368, 1896125428, 1896125432, 1896125448, 1896125452],

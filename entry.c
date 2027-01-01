@@ -407,12 +407,20 @@ static int clean_exit_ack(const char *status, int changed)
     return changed && (works(status) || !strncmp(status, "state=digital\n", 14));
 }
 
+/* Did the service take the radio since the goggles' start, and not give it back? */
+static int radio_ours(void)
+{
+    char boot[64], mark[64];
+    return read_file(g_radio, mark, sizeof mark) > 0 &&
+           read_file("/proc/sys/kernel/random/boot_id", boot, sizeof boot) > 0 && !strcmp(mark, boot);
+}
+
 static void service_step(void)
 {
     static char text[65536], conf[8192], status[512];
     static int quiet, starts, have_st;
     static struct stat started_st;
-    char last[96], boot[64], mark[64], line[64];
+    char last[96], line[64];
     if (quiet > 0) { quiet--; return; }
     if (starts && !service_runs() && have_st && status_changed(g_status, &started_st) &&
         read_file(g_status, status, sizeof status) > 0 && clean_exit_ack(status, 1)) {
@@ -420,8 +428,7 @@ static void service_step(void)
         have_st = 0;
     }
     int cmd = read_file(g_cmd, text, sizeof text) > 0;
-    int ours = read_file(g_radio, mark, sizeof mark) > 0 &&
-               read_file("/proc/sys/kernel/random/boot_id", boot, sizeof boot) > 0 && !strcmp(mark, boot);
+    int ours = radio_ours();
     if (!cmd && !ours) return;
     if (service_runs()) {
         if (starts && read_file(g_status, status, sizeof status) > 0 && works(status)) {
@@ -505,6 +512,7 @@ static void stock_ui_step(void)
 {
     char status[512], msg[STOCK_UI_MESSAGE] = "";
     int on = service_runs(), connecting = !on, have = 0, battery = 0;
+    stock_ui_radio(on || radio_ours());
     if (on) g_coming = 0;
     if (on && read_file(g_status, status, sizeof status) > 0) {
         no_signal(status, msg, sizeof msg);
