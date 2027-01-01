@@ -221,6 +221,7 @@
 #define TG_POWER_BUZZER_CONTEXT 8
 
 #define TG_PATHS_VIEW_BIN "bin/analog_view"
+#define TG_PATHS_VIEW_BIN_FLAT ""
 
 #define TG_SERVICE_LOG_FILE "service.log"
 #define TG_SERVICE_LOG_DJI_FILE "service-dji.log"
