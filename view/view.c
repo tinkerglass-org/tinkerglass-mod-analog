@@ -329,6 +329,7 @@ static fm_cvbs_demod_t D;
 static struct {
     field_t *f; unsigned slot; int lines;       /* the field being decoded; NULL: nobody wants it */
     parity_t parity;
+    int weave_seed; unsigned weave_n0;          /* Interlaced: the order to alternate from, and the field count it was taken at */
     uint32_t hsync0;                            /* the decoder's line sync count when it began */
     unsigned jumps, steps;                      /* noise(), of this field */
     unsigned fields, synced;
@@ -368,6 +369,7 @@ static void camera_rate(void) {
     pthread_mutex_unlock(&G.mu);
 }
 
+static int g_field_mode;                /* field_mode: FIELD_AUTO / FIELD_PROGRESSIVE / FIELD_INTERLACED */
 static void field_begin(void) {
     K.done = 0;
     /* a new field phase (the decoder's flywheel locked onto one): the votes of the old one say nothing */
@@ -375,7 +377,16 @@ static void field_begin(void) {
     if (D.phase_changed || (D.v_locked && !v_locked)) memset(&V.parity, 0, sizeof V.parity);
     D.phase_changed = 0;
     v_locked = D.v_locked;
-    const int lower = parity_next(&V.parity, D.vs_frac);
+    int lower = parity_next(&V.parity, D.vs_frac);
+    static int prev_mode = FIELD_AUTO;
+    if (g_field_mode == FIELD_PROGRESSIVE) lower = 0;                   /* one field order throughout: fields never weave, each stands as a full frame */
+    else if (g_field_mode == FIELD_INTERLACED) {                        /* force the two field orders to alternate, so fields always weave */
+        if (prev_mode != FIELD_INTERLACED || V.parity.n <= 1) {        /* on entry to Interlaced, or after a parity reset: base on the sync's order, as Auto gives it */
+            V.weave_seed = lower; V.weave_n0 = V.parity.n;
+        }
+        lower = V.weave_seed ^ (int)((V.parity.n - V.weave_n0) & 1);   /* then alternate from that base; dropped fields fold into parity.n at decode() */
+    }
+    prev_mode = g_field_mode;
     V.hsync0 = D.hsync_count; V.lines = 0; V.f = NULL;
     pthread_mutex_lock(&P.mu);
     if (P.begun - P.taken < FIELDS) {
@@ -383,6 +394,7 @@ static void field_begin(void) {
         V.f = &P.f[V.slot];
         V.f->h = D.out_h == 288 ? 288 : 240;
         V.f->lower = lower;
+        V.f->progressive = g_field_mode == FIELD_PROGRESSIVE;  /* travels with the field, so the scaler reads this field's choice, not the newest decoded one */
         P.lines[V.slot] = 0; P.state[V.slot] = GROWING;
         P.begun++;
         pthread_cond_broadcast(&P.cv);
@@ -1125,6 +1137,7 @@ int main(int argc, char **argv) {
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
     D.no_weak = !set.weak_picture;
     D.xc_on = set.cross_colour;
+    g_field_mode = set.field_mode;
     D.late_core = g_calm;
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
@@ -1214,6 +1227,7 @@ int main(int argc, char **argv) {
                 settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
                 D.no_weak = !set.weak_picture;
                 D.xc_on = set.cross_colour;
+                g_field_mode = set.field_mode;
                 D.late_core = g_calm;
             }
             later_call(LATER_READ, settings_fetch);

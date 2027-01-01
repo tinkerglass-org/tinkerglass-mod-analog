@@ -167,6 +167,18 @@
       "live": true,
       "help": "All four antennas combined on the goggles, the best two, or the best one alone. Simulated: about 6 dB less noise with four equal antennas (3 dB with two), nothing lost when some are weak. With all four and CP offload, the Goggles 3's left and right one each come from the fold-out antenna or the one in the headband, whichever adds more. The picture starts again within a second."
     },
+    "field_mode": {
+      "type": "enum",
+      "label": "Field order",
+      "default": "Auto",
+      "options": [
+        "Auto",
+        "Progressive",
+        "Interlaced"
+      ],
+      "live": true,
+      "help": "Auto reads each field's order from its sync and weaves the two together. Progressive holds one order so fields never weave, each shown as a full frame \u2014 steadier on a progressive-like or flapping weak picture. Interlaced forces the orders to alternate so fields always weave."
+    },
     "picture_shape": {
       "type": "enum",
       "label": "Picture shape",

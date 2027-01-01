@@ -7,6 +7,7 @@
 #define SETTINGS_FILE "analog.conf"     /* in TG_PATH_CONFIG, as for every mod's config */
 
 enum { PIC_SHAPE_43 = 0, PIC_SHAPE_169 = 1, PIC_SHAPE_2X = 2, PIC_SHAPE_SMALL = 3 };
+enum { FIELD_AUTO = 0, FIELD_PROGRESSIVE = 1, FIELD_INTERLACED = 2 };
 
 typedef struct {
     int wide;           /* bandwidth: 20 MHz instead of 10 */
@@ -22,6 +23,7 @@ typedef struct {
     int flywheel;       /* line and field flywheel (fm_cvbs_demod's flywheel) */
     int hold_lost;      /* lines with nothing of the picture left show the frame before's (field_calm) */
     int cross_colour;   /* NTSC: soften and halve the colour where a line's luma differs from the line before's (cross_colour()) */
+    int field_mode;     /* field order: FIELD_AUTO (parity_next decides per field), FIELD_PROGRESSIVE (one order throughout: no inter-field weave), FIELD_INTERLACED (force the orders to alternate) */
     int cp_offload;     /* four antennas: run MRC on Sparrow2 CP core (IQP_F_CP_OFFLOAD) */
     /* the reception HUD (hud.c), g3_analog_hud.h's G3H_* values */
     int hud_side, hud_vpos, hud_size;

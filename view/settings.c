@@ -20,6 +20,7 @@ static int choice(const char *v, const char *const *labels, int dflt) {
     for (int i = 0; labels[i]; i++) if (!strcmp(v, labels[i])) return i;
     return dflt;
 }
+static const char *const FIELD_MODE[] = { "Auto", "Progressive", "Interlaced", NULL };
 static const char *const HUD_SIDE[] = { "Off", "Left", "Right", "Center", NULL };
 static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
 static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
@@ -38,6 +39,7 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->weak_picture = 1;
     s->flywheel = 1;
     s->hold_lost = 1;
+    s->field_mode = FIELD_AUTO;
     s->cp_offload = TG_CAPS_CP;
     s->hud_side = 3;                    /* Center */
     s->hud_vpos = 2;                    /* Top */
@@ -56,6 +58,7 @@ void settings_read(const char *path, analog_settings_t *s) {
             s->combine = !strncmp(v, "All", 3) ? TG_ANTS_ALL : !strncmp(v, "Two", 3) ? 1 : !strncmp(v, "Best", 4) ? 0 : s->combine;
         if (!strcmp(line, "picture_shape")) s->shape = !strcmp(v, "16:9") ? PIC_SHAPE_169 : !strcmp(v, "Native 2x") ? PIC_SHAPE_2X : !strcmp(v, "Small") ? PIC_SHAPE_SMALL : !strcmp(v, "4:3") ? PIC_SHAPE_43 : s->shape;
         if (!strcmp(line, "click_filter")) s->click_filter = click_choice(v, 2);
+        if (!strcmp(line, "field_mode")) s->field_mode = choice(v, FIELD_MODE, FIELD_AUTO);
         if (!strcmp(line, "channel_filter")) s->channel_filter = on(v, 1);
         if (!strcmp(line, "weak_recovery")) s->weak_recovery = on(v, 1);
         if (!strcmp(line, "steady_black")) s->steady_black = on(v, 1);

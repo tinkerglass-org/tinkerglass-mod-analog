@@ -20,6 +20,7 @@
 typedef struct {
     int h;                      /* lines */
     int lower;                  /* its lines lie between (below) those of the other field */
+    int progressive;            /* 1: Progressive (spark repair clamps to same-order samples only); 0 (default): interlaced, may use the other order's last frame */
     uint64_t t_us;              /* when its last samples arrived */
     uint8_t noise[FIELD_H];     /* per line, the decoder's line_noise */
     uint8_t tip[FIELD_H];       /* per line, the decoder's tip_noise: the picture's noise in luma codes, x4; field_calm smooths it for field_grain */

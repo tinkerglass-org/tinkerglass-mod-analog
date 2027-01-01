@@ -855,23 +855,39 @@ static void spark_line(calm_t *m, field_t *f, int k, int l) {
     const uint8_t *mk = f->click[l], *was = m->click[k][l];
     int marked = 0;
     for (int b = 0; b < FIELD_W / 8; b++) marked += __builtin_popcount(mk[b]);
-    if (!marked || marked * 100 > FIELD_W * SPARK_LINE_MOST || l == 0 || l + 1 >= f->h || m->seen[0] < 2 || m->seen[1] < 2) return;
-    const uint8_t *a = m->above, *p = m->y[k][l], *u = m->y[!k][k ? l : l - 1], *dn = m->y[!k][k ? l + 1 : l];
+    if (!marked || marked * 100 > FIELD_W * SPARK_LINE_MOST || l == 0 || l + 1 >= f->h || m->seen[k] < 2 || (!f->progressive && m->seen[!k] < 2)) return;
+    const uint8_t *a = m->above, *p = m->y[k][l];
+    /* Interlacing brackets this line with the other field's last frame (two lines, kept from one frame ago).
+     * Progressive never refreshes that order, and this frame's own l-1/l+1 are not safe to read here -- at a
+     * processing-chunk boundary l-1 has already been through field_tone() and l+1 may not be decoded yet -- so
+     * it clamps against only the always-safe same-order samples: the pre-tone line above and this line a frame ago. */
     uint8_t *y = f->y[l];
     for (int b = 0; b < FIELD_W / 8; b++) {
         const unsigned bits = mk[b] & ~was[b];
         if (!bits) continue;
         for (int j = 0; j < 8; j++) if (bits >> j & 1) {
-            const int x = 8 * b + j, A = a[x], P = p[x], U = u[x], D = dn[x], V = y[x];
-            if (V <= mx(mx(A, P), mx(U, D)) + SPARK_T && V >= mn(mn(A, P), mn(U, D)) - SPARK_T) continue;
-            y[x] = (uint8_t)((mx(mn(A, P), mn(U, D)) + mn(mx(A, P), mx(U, D)) + 1) >> 1);
+            const int x = 8 * b + j, A = a[x], P = p[x], V = y[x];
+            int lo, hi, rep;
+            if (!f->progressive) {
+                const int U = m->y[!k][k ? l : l - 1][x], D = m->y[!k][k ? l + 1 : l][x];
+                lo = mn(mn(A, P), mn(U, D)); hi = mx(mx(A, P), mx(U, D));
+                rep = (mx(mn(A, P), mn(U, D)) + mn(mx(A, P), mx(U, D)) + 1) >> 1;
+            } else { lo = mn(A, P); hi = mx(A, P); rep = (A + P + 1) >> 1; }
+            if (V <= hi + SPARK_T && V >= lo - SPARK_T) continue;
+            y[x] = (uint8_t)rep;
             if (x & 1) continue;
             /* the colour the same way, if it stands out too. The line before's is the one kept of it: the field's own is the
              * same, but may have been through field_tone by now */
             for (int c = 0; c < 2; c++) {
-                const int cx = x >> 1, cA = m->c[k][c][l - 1][cx], cP = m->c[k][c][l][cx], cU = m->c[!k][c][k ? l : l - 1][cx], cD = m->c[!k][c][k ? l + 1 : l][cx], cV = f->c[c][l][cx];
-                if (cV > mx(mx(cA, cP), mx(cU, cD)) + SPARK_T / 2 || cV < mn(mn(cA, cP), mn(cU, cD)) - SPARK_T / 2)
-                    f->c[c][l][cx] = (uint8_t)((mx(mn(cA, cP), mn(cU, cD)) + mn(mx(cA, cP), mx(cU, cD)) + 1) >> 1);
+                const int cx = x >> 1, cA = m->c[k][c][l - 1][cx], cP = m->c[k][c][l][cx], cV = f->c[c][l][cx];
+                int clo, chi, crep;
+                if (!f->progressive) {
+                    const int cU = m->c[!k][c][k ? l : l - 1][cx], cD = m->c[!k][c][k ? l + 1 : l][cx];
+                    clo = mn(mn(cA, cP), mn(cU, cD)); chi = mx(mx(cA, cP), mx(cU, cD));
+                    crep = (mx(mn(cA, cP), mn(cU, cD)) + mn(mx(cA, cP), mx(cU, cD)) + 1) >> 1;
+                } else { clo = mn(cA, cP); chi = mx(cA, cP); crep = (cA + cP + 1) >> 1; }
+                if (cV > chi + SPARK_T / 2 || cV < clo - SPARK_T / 2)
+                    f->c[c][l][cx] = (uint8_t)crep;
             }
         }
     }
