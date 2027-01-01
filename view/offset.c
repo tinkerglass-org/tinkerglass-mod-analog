@@ -63,20 +63,26 @@ static int solve(const float S5[5], float *re, float *im) {
 }
 
 #define EVERY 8                         /* blocks: the offset is measured in one of them, once it is known */
+#define IMAGE 32                        /* the same for the image, which hardly moves: one in so many, at first one in EVERY */
 #define AWAY  470                       /* blocks after which an antenna's offset may be another one */
 
-static void make_map(uint8_t map[256], float re, float im) {
+/* re, im: the offset. m: the signal's mirror image, left by the receiver's I/Q imbalance; it adds Im(m e^-j2p) */
+static void make_map(uint8_t map[256], float re, float im, const float m[2]) {
     for (int i = 0; i < 256; i++) {
         const float x = im * g_cos[i] - re * g_sin[i], x2 = x * x;
         const float as = x * (1.0f + x2 * (0.16667f + x2 * (0.075f + x2 * 0.0446f)));       /* asin */
-        map[i] = (uint8_t)(int)((float)i + 256.5f - as * (float)(256 / (2 * M_PI)));
+        const float p = (float)i + 256.5f - as * (float)(256 / (2 * M_PI));
+        const int p2 = (2 * (int)p) & 255;      /* without the offset: image_sums measures the image there */
+        map[i] = (uint8_t)(int)(p - (m[1] * g_cos[p2] - m[0] * g_sin[p2]) * (float)(256 / (2 * M_PI)));
     }
 }
 
 /* An offset is measured over at least MEASURE samples: one block, or blocks in a row of one antenna (four antennas
  * combined come in frames of 3966) */
 #define MEASURE 8000
-static struct { uint8_t map[256]; float re, im, s[5]; unsigned seen, block, last; int got, take; } A[4];
+static struct { uint8_t map[256]; float re, im, m[2], s[5]; unsigned seen, images, block, last; int got, take; } A[4];
+enum { TAKE_OFFSET = 1, TAKE_IMAGE = 2 };
+#define IMAGE_MOST 0.15f                /* of the signal: more is no imbalance (0.034 measured, Goggles 3, 2026-12-12) */
 static unsigned g_now;                  /* blocks measured, of all antennas */
 
 /* at block `now` the antenna has been away for too long */
@@ -84,14 +90,32 @@ static int away(int ant, unsigned now) { return now - A[ant].last > AWAY; }
 
 void offset_forget(int ant) {
     if (g_cos[0] == 0.0f) tables();
-    A[ant].re = A[ant].im = 0;
-    A[ant].seen = 0;
+    A[ant].re = A[ant].im = A[ant].m[0] = A[ant].m[1] = 0;
+    A[ant].seen = A[ant].images = 0;
     A[ant].got = 0;
-    make_map(A[ant].map, 0, 0);
+    make_map(A[ant].map, 0, 0, A[ant].m);
 }
 
 void offset_regain(void) {
     for (int a = 0; a < 4; a++) if (A[a].seen > 1) A[a].seen = 1;
+}
+
+/* sums() for what is left of the image in the corrected phases: its g is the third difference of e^-j2p. h stays p's own,
+ * as 2p has turned too far between two samples where the picture is bright */
+static void image_sums(const uint8_t *raw, int n, const uint8_t map[256], float S5[5]) {
+    for (; n >= RUN + 3; n -= 2 * RUN, raw += 2 * RUN) {
+        uint8_t p[RUN + 3];
+        for (int i = 0; i < RUN + 3; i++) p[i] = map[raw[i]];
+        for (int i = 0; i < RUN; i++) {
+            const int v0 = (int8_t)(uint8_t)(p[i + 1] - p[i]), v1 = (int8_t)(uint8_t)(p[i + 2] - p[i + 1]);
+            const int v2 = (int8_t)(uint8_t)(p[i + 3] - p[i + 2]);
+            if (v2 - v0 > EDGE || v2 - v0 < -EDGE) continue;
+            const uint8_t a = (uint8_t)(2 * p[i]), b = (uint8_t)(2 * p[i + 1]), c = (uint8_t)(2 * p[i + 2]), d = (uint8_t)(2 * p[i + 3]);
+            const float A = -(g_sin[d] - g_sin[a] - 3 * (g_sin[c] - g_sin[b])), B = g_cos[d] - g_cos[a] - 3 * (g_cos[c] - g_cos[b]);
+            const float h = (float)(v2 - 2 * v1 + v0);
+            S5[0] += A * A; S5[1] += B * B; S5[2] += A * B; S5[3] += h * A; S5[4] += h * B;
+        }
+    }
 }
 
 /* What the block's bytes say of the offset goes into the map: that of the same block when called before offset_map, of
@@ -104,17 +128,29 @@ void offset_measure(const uint8_t *raw, int n, int ant, int measure, float d[2])
     if (!measure) A[ant].got = 0;
     else {
         if (!A[ant].got) {
-            A[ant].take = A[ant].seen < 16 || A[ant].block++ % EVERY == 0;
+            const unsigned b = A[ant].seen < 16 ? 0 : A[ant].block++;
+            A[ant].take = b % EVERY == 0 ? TAKE_OFFSET : b % (A[ant].images < 16 ? EVERY : IMAGE) == EVERY / 2 ? TAKE_IMAGE : 0;
             memset(A[ant].s, 0, sizeof A[ant].s);
         }
-        if (A[ant].take) sums(raw, n, A[ant].s);
+        if (A[ant].take == TAKE_OFFSET) sums(raw, n, A[ant].s);
+        else if (A[ant].take) image_sums(raw, n, A[ant].map, A[ant].s);
         if ((A[ant].got += n) >= MEASURE) {
             A[ant].got = 0;
-            if (A[ant].take && solve(A[ant].s, &r, &i) && r * r + i * i < 0.5f) {
+            if (!A[ant].take || !solve(A[ant].s, &r, &i)) {
+                /* nothing measured */
+            } else if (A[ant].take == TAKE_IMAGE) {
+                const float x = A[ant].m[0] + r, y = A[ant].m[1] + i;       /* all of the image */
+                if (x * x + y * y < IMAGE_MOST * IMAGE_MOST) {
+                    const float k = A[ant].images < 16 ? 1.0f / (float)++A[ant].images : 0.0625f;
+                    A[ant].m[0] += k * r;
+                    A[ant].m[1] += k * i;
+                    make_map(A[ant].map, A[ant].re, A[ant].im, A[ant].m);
+                }
+            } else if (r * r + i * i < 0.5f) {
                 const float k = A[ant].seen < 16 ? 1.0f / (float)++A[ant].seen : 0.0625f;   /* settles in 8 ms */
                 A[ant].re += k * (r - A[ant].re);
                 A[ant].im += k * (i - A[ant].im);
-                make_map(A[ant].map, A[ant].re, A[ant].im);
+                make_map(A[ant].map, A[ant].re, A[ant].im, A[ant].m);
             }
         }
     }

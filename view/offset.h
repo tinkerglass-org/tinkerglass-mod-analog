@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* offset.c: the receiver's DC offset. Left in, it beats with the picture (fine ripples whose width
  * follows the brightness). Of the radio's own correction radio.c leaves the slow part on; what stays of the offset
- * after that is measured here and taken out of the phases. */
+ * after that is measured here and taken out of the phases, and with it the signal's mirror image from the receiver's
+ * I/Q imbalance, which beats at twice the carrier's frequency: at some greys that is the colour subcarrier's. */
 #ifndef ANALOG_OFFSET_H
 #define ANALOG_OFFSET_H
 #include <stdint.h>

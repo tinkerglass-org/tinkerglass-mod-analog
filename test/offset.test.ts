@@ -1,4 +1,5 @@
-// The DC offset after a change of gain: learnt again within a few blocks (offset_regain).
+// The mirror image of an I/Q imbalance is taken out beside the DC offset. The DC offset after a change of gain: learnt
+// again within a few blocks (offset_regain).
 // Run: pnpm test (or tsx --test mods/analog/test/offset.test.ts)
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -21,7 +22,7 @@ before(() => {
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
-test("the offset is learnt again after a change of gain", () => {
+test("the image goes, and the offset is learnt again after a change of gain", () => {
   const r = spawnSync(join(BIN, "offset_test"), { encoding: "utf8" });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });
