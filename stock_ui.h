@@ -44,16 +44,14 @@ void stock_ui_refuse_later(const char *why);
 void stock_ui_row(int row);
 /* UI thread: a new ResourcesBitmap with the ANALOG tile's picture, or NULL */
 void *stock_ui_icon(void);
-/* Any thread: the UI has the aircraft type from the radio's stock service; 1 also where this UI cannot tell,
- * 0 while its symbols are still being looked up (that waits for libew_gls.so, up to 40 s) */
-int stock_ui_type_known(void);
-static inline int stock_ui_type_ready(int looked_up, int can_tell, int known)
-{
-    return looked_up && (!can_tell || known);
-}
-/* aircraft_switch.c: the UI's symbols will never be looked up */
-void stock_ui_no_lookup(void);
 /* aircraft_switch.c: an aircraft was chosen. 1 = the entry worker will see it */
 int request_digital(void);
+/* aircraft_switch.c, once the firmware is known: a 0 pushed as the UI's aircraft type becomes the last one in DJI's settings */
+void stock_ui_code_start(void);
+/* The aircraft type for DJI's UI in place of `code`: a 0 is `last` while analog is on or about to be */
+static inline int stock_ui_code_for_ui(int code, int last, int analog)
+{
+    return !code && last > 0 && analog ? last : code;
+}
 
 #endif

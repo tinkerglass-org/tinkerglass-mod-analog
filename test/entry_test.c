@@ -38,7 +38,6 @@ static void ui_run(void)
 static int fake_analog = 1;
 int stock_ui_analog(void) { return fake_analog; }
 int stock_ui_flying(void) { return 0; }
-int stock_ui_type_known(void) { return 1; }
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message) { (void)analog; (void)connecting; (void)hud_battery; (void)message; }
 void stock_ui_refuse_later(const char *why) { (void)why; }
 void power_watch_start(const tg_host *host, const char *analog_dir) { (void)host; (void)analog_dir; }
@@ -927,14 +926,15 @@ int main(void)
     test_no_signal("state=starting\n", msg, sizeof msg);
     CHECK(!msg[0], "starting: says nothing");
 
+    /* ---- the aircraft type DJI's UI is given ---- */
+    CHECK(stock_ui_code_for_ui(0, 141, 1) == 141, "while analog a 0 for the UI becomes the last type");
+    CHECK(stock_ui_code_for_ui(0, 141, 0) == 0, "digital: a 0 passes, the UI has no aircraft");
+    CHECK(stock_ui_code_for_ui(0, 0, 1) == 0, "no last type: a 0 passes");
+    CHECK(stock_ui_code_for_ui(140, 141, 1) == 140 && stock_ui_code_for_ui(140, 141, 0) == 140, "a type the stock service gave always passes");
+
     /* ---- Home's status ---- */
     char home[TG_HOME_STATUS_MAX];
     const char *tuned = "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n";
-    /* analog that was on last takes the radio once the UI has its aircraft type, or after TYPE_WAIT_S without one */
-    CHECK(!test_resume_due(0, 0) && test_resume_due(0, 1), "it waits for the UI's aircraft type, and goes as soon as it is there");
-    CHECK(!test_resume_due(TYPE_WAIT_S * 1000 / POLL_MS - 1, 0) && test_resume_due(TYPE_WAIT_S * 1000 / POLL_MS, 0), "without one it goes all the same, after TYPE_WAIT_S");
-    CHECK(!stock_ui_type_ready(0, 0, 0) && !stock_ui_type_ready(0, 1, 1), "while the UI's symbols are still looked up the type is not there yet");
-    CHECK(stock_ui_type_ready(1, 0, 0) && !stock_ui_type_ready(1, 1, 0) && stock_ui_type_ready(1, 1, 1), "once looked up: there where this UI cannot tell, else when the UI has it");
     CHECK(test_home(home, sizeof home, "", "", 0, 0, 0, 0) > 0 &&
           !strcmp(home, "pid=7\nstart=9\ntone=grey\nvalue=Off\ndetail=No channel yet\nshort=Off\npill=picture grey -\n"), "off, nothing remembered");
     test_home(home, sizeof home, "mode=0\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n", "", 0, 0, 0, 0);

@@ -216,9 +216,6 @@ static volatile int g_type_waits;
 static int g_type;
 static void *(*g_auto_object)(void *, void *);
 static void *g_product, *g_product_class;
-static int (*g_product_get)(void *);
-static int g_type_known;                /* the UI has its aircraft type: 0 until it asked the stock service */
-static int g_looked_up;                 /* g_product_get is final */
 
 EXPORT void DeviceMiscProductType_OnSetValue(void *self, int type)
 {
@@ -239,6 +236,46 @@ EXPORT void DuStatusMenuUavSwitchDataSource_onCommit(void *self, void *box)
     t_commit = 0;
 }
 
+/* ---- the aircraft type DJI's UI is given ----------------------------------------
+ * ProductManager asks the radio's stock service for the type and pushes 0 to the UI when analog has the radio
+ * (-1002): without a type the UI keeps its OSD layer and menu entrance off, no view has the focus, and OK opens no
+ * menu (a start straight into analog, 2026-12-20 and 2026-12-28). Exported, called through libapp_util.so's PLT. */
+#define PUSH_CODE "_ZN14ProductManager19pushProductCodeToEWE16DJI_PRODUCT_CODE"
+#define MANAGER_CODE 12                 /* int: the last type, which ProductManager loads from DJI's user settings before it asks */
+static volatile int g_code_on;          /* tg_mod_init found the firmware it knows */
+
+static int conf_analog(void)            /* the entry worker takes the radio at start when analog.conf says so */
+{
+    char buf[8192];                     /* as much as entry.c reads */
+    const int fd = open(TG_PATH_ANALOG_DIR "/analog.conf", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    const ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    buf[n > 0 ? n : 0] = 0;
+    return strncmp(buf, "mode=1", 6) == 0 || strstr(buf, "\nmode=1") != NULL;
+}
+
+/* ProductManager's thread */
+static int code_for_ui(const void *manager, int code)
+{
+    static int said;
+    if (code || !manager || !__atomic_load_n(&g_code_on, __ATOMIC_ACQUIRE)) return code;
+    const int last = *(const int32_t *)((const char *)manager + MANAGER_CODE);
+    const int ui = stock_ui_code_for_ui(code, last, stock_ui_analog() || conf_analog());
+    if (ui != code && !said++ && H) TG_LOG(H, TG_INFO, "the radio is analog: DJI's UI is given aircraft type %d in place of none", ui);
+    return ui;
+}
+
+EXPORT int stock_ui_push_code(void *manager, int code) __asm__(PUSH_CODE);
+EXPORT int stock_ui_push_code(void *manager, int code)
+{
+    static int (*real)(void *, int);
+    if (!real) real = (int (*)(void *, int))tg_sym_next(PUSH_CODE, NULL);
+    return real ? real(manager, code_for_ui(manager, code)) : 0;
+}
+
+void stock_ui_code_start(void) { __atomic_store_n(&g_code_on, 1, __ATOMIC_RELEASE); }
+
 static void set_type(void *arg)
 {
     (void)arg;
@@ -246,34 +283,11 @@ static void set_type(void *arg)
     DeviceMiscProductType_OnSetValue(g_auto_object(g_product, g_product_class), g_type);
 }
 
-/* The type is 0 until the UI asked the radio's stock service for it. Without one its OSD layer stays pending
- * and no view has the focus, so OK opens no menu (2026-12-20, analog took the radio 0.3 s before the UI asked). */
-static void watch_type(void)
-{
-    /* the entry worker writes the pointers before it publishes g_looked_up */
-    if (__atomic_load_n(&g_type_known, __ATOMIC_RELAXED) || !__atomic_load_n(&g_looked_up, __ATOMIC_ACQUIRE) || !g_product_get)
-        return;
-    void *p = g_auto_object(g_product, g_product_class);
-    const int type = p ? g_product_get(p) : 0;
-    if (!type) return;
-    __atomic_store_n(&g_type_known, 1, __ATOMIC_RELEASE);
-    TG_LOG(H, TG_INFO, "the UI has its aircraft type (%d)", type);
-}
-
-int stock_ui_type_known(void)
-{
-    const int looked_up = __atomic_load_n(&g_looked_up, __ATOMIC_ACQUIRE);
-    return stock_ui_type_ready(looked_up, looked_up && g_product_get, __atomic_load_n(&g_type_known, __ATOMIC_ACQUIRE));
-}
-
-void stock_ui_no_lookup(void) { __atomic_store_n(&g_looked_up, 1, __ATOMIC_RELEASE); }
-
 static void watch_aircraft(void *root);
 EXPORT int CoreRoot__DoesNeedUpdate(void *root)     /* every round of the UI's loop; core.display does the same */
 {
     REAL(int, CoreRoot__DoesNeedUpdate, void *);
     __atomic_store_n(&g_root, root, __ATOMIC_RELAXED);
-    watch_type();
     watch_aircraft(root);
     return real ? real(root) : 0;
 }
@@ -639,8 +653,6 @@ void stock_ui_start(const tg_host *host)
         g_product_class = tg_sym("__vmt_DeviceMiscProductType");
         *(void **)&g_auto_object = tg_sym("EwGetAutoObject");
     }
-    if (g_auto_object) *(void **)&g_product_get = tg_sym("DeviceMiscProductType_OnGetValue");
-    __atomic_store_n(&g_looked_up, 1, __ATOMIC_RELEASE);
     A.status = tg_sym("DuOSDgCommonStatus");
     A.status_class = tg_sym("__vmt_DuOSDCommonStatus");
     *(void **)&A.connected = tg_sym("DuOSDCommonStatus_OnGetIsUavConnectedProp");
