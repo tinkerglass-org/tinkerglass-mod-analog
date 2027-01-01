@@ -344,9 +344,9 @@ static void *au_sym(const char *name)
 
 /* DJI's buzzer, looked up once. The warning's note goes straight to libapp_util's gs_buzzer_playback, past the Sounds
  * mod's wrapper and its volume, as BuzzerManager::playBack would pass it on (contract power.buzzer_*). Where the policy
- * object is not the one known, BuzzerManager::playBack instead, through the Sounds mod. The entry worker (the warning)
- * and the loader's watcher thread (the preview) play one note at a time. */
-static pthread_mutex_t g_buzzer_mu = PTHREAD_MUTEX_INITIALIZER;
+ * object is not the one known, BuzzerManager::playBack instead, through the Sounds mod. The entry worker (the warning),
+ * the loader's watcher thread (the preview) and beeper.c's thread play one note at a time. */
+pthread_mutex_t g_buzzer_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     int looked;
     int said;                                   /* the path of the first note is in the log */
