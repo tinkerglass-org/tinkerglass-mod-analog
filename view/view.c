@@ -998,12 +998,18 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
     static unsigned single0, pair0;
     static unsigned fields0, synced0;
     static radio_stats_t r0;
+    /* A break is logged at once. Keep r0 at the last ten-second report. */
+    static uint32_t seen_restarts;
+    static int seen_failed;
     radio_stats_t r;
     radio_stats(&r);
-    if (r.restarts != r0.restarts || r.failed != r0.failed)
+    if (r.restarts != seen_restarts || r.failed != seen_failed) {
         flight_log("stream broke after %u ms without the radio's reports%s", r.silent_ms, r.failed ? ", given up" : ", starting it again");
+        seen_restarts = r.restarts;
+        seen_failed = r.failed;
+    }
     if (!last) last = t;
-    if (t - last < 10000000u) { r0.restarts = r.restarts; r0.failed = r.failed; return; }
+    if (t - last < 10000000u) return;
     const double s = (t - last) / 1e6;
     const unsigned f = V.fields - fields0;
     pthread_mutex_lock(&C.mu);
