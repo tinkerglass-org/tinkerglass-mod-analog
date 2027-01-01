@@ -761,7 +761,7 @@ static struct { uint32_t min, max, n; uint64_t sum; } g_level;     /* the frames
 #define GAIN_FAST_START 20              /* dB: a window with the external amplifiers on, which the radio can follow the level in */
 #define LED_AGAIN (GAIN_RATE / 20)      /* 50 ms: once it has followed it, its stopping means that a chip did not answer */
 #define LED_AFTER (GAIN_RATE / 2)       /* samples, 0.5 s: what the radio may take to find a window it can follow the level in */
-static void flight_log(const char *f, ...) __attribute__((format(printf, 1, 2)));
+static int flight_log(const char *f, ...) __attribute__((format(printf, 1, 2)));
 static void gain_follow(const radio_frame_t *r) {
     const struct iqp_frame_hdr *h = &r->u.h;
     static int waited;
@@ -965,10 +965,11 @@ static void beside_status(char *out, size_t n, const char *name) {
 
 /* What a flight looked like, for reading afterwards (service.log is emptied when it grows): every 10 s the picture and
  * the radio's numbers, and every break of the stream as it happens. Wall time, so that it lines up with the flight.
- * Written by later.h's thread; a line that comes while the one before is still being written is dropped. */
-static void flight_log(const char *f, ...) {
+ * Written by later.h's thread; a line that comes while the one before is still being written is dropped.
+ * Returns 1 if the line was taken, 0 if not. */
+static int flight_log(const char *f, ...) {
     char path[300], line[sizeof g_later.f[0].text];
-    if (!g_status) return;
+    if (!g_status) return 0;
     beside_status(path, sizeof path, "radio.log");
     const time_t t = time(NULL);
     struct tm tm;
@@ -981,7 +982,7 @@ static void flight_log(const char *f, ...) {
     n = (int)strlen(line);
     line[n] = '\n';
     line[n + 1] = 0;
-    later_to(LATER_FLIGHT, path, line, 1);
+    return later_to(LATER_FLIGHT, path, line, 1);
 }
 
 /* The settings file, read again every second on later.h's thread: the picture's threads do not wait for flash */
@@ -1033,6 +1034,13 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
 #if TG_CP_LAYOUT == 2
     snprintf(n3, sizeof n3, " | cp %.1f at most, align %x, gain set again %u", (double)r.cp_most / IQP_SMALL_N, r.align, r.gain_again);
 #endif
+    static unsigned alarms0[ALARM_LEVELS];
+    unsigned al[ALARM_LEVELS];
+    char alarms[64] = "";
+    hud_alarms(al);
+    if (memcmp(al, alarms0, sizeof al))
+        snprintf(alarms, sizeof alarms, " | alarms: weak %u, bad %u, lost %u", al[ALARM_WEAK] - alarms0[ALARM_WEAK],
+                 al[ALARM_BAD] - alarms0[ALARM_BAD], al[ALARM_LOST] - alarms0[ALARM_LOST]);
     char late[200] = "";
     pthread_mutex_lock(&G.mu);
     if (G.late[0].fields + G.late[1].fields)
@@ -1040,13 +1048,14 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
                  G.late[1].late, G.late[1].fields, G.late[1].groups, G.late[1].most / 1e3, G.late[0].late, G.late[0].fields, G.late[0].groups, G.late[0].most / 1e3);
     memset(G.late, 0, sizeof G.late);
     pthread_mutex_unlock(&G.mu);
-    flight_log("t=%.0f %d MHz bw=%s fields/s=%.1f synced=%u%% noise=%.1f%% weak=%d signal_db=%d gain=%d | lost: decoder %.2f%% ring %.2f%% "
-               "pauses %u (%.0f ms) | gain changes %u, restarts %u | hook %.1f cycles/sample, usb %.1f | pairs %u%%%s%s%s",
+    const int kept = flight_log("t=%.0f %d MHz bw=%s fields/s=%.1f synced=%u%% noise=%.1f%% weak=%d signal_db=%d gain=%d | lost: decoder %.2f%% ring %.2f%% "
+               "pauses %u (%.0f ms) | gain changes %u, restarts %u | hook %.1f cycles/sample, usb %.1f | pairs %u%%%s%s%s%s",
                (t - start) / 1e6, mhz, (g_flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", f / s, f ? (V.synced - synced0) * 100 / f : 0,
                g_steps - steps0 ? (g_jumps - jumps0) * 100.0 / (g_steps - steps0) : 0, D.wk, signal_db(pk, pk_gain), pk_gain,
                (g_lost - lost0) * 100.0 / rate, (r.ring_lost - r0.ring_lost) * 100.0 / rate, r.pauses - r0.pauses, (r.paused - r0.paused) * 1000.0 / RADIO_RATE,
                r.gains - r0.gains, r.restarts - r0.restarts, r.packed - r0.packed ? (double)(r.pack_cycles - r0.pack_cycles) / (r.packed - r0.packed) : 0,
-               r.packed - r0.packed ? (double)(r.usb_cycles - r0.usb_cycles) / (r.packed - r0.packed) : 0, one + two ? two * 100u / (one + two) : 0u, n3, share, late);
+               r.packed - r0.packed ? (double)(r.usb_cycles - r0.usb_cycles) / (r.packed - r0.packed) : 0, one + two ? two * 100u / (one + two) : 0u, n3, share, alarms, late);
+    if (kept) memcpy(alarms0, al, sizeof al);         /* a line that was dropped: the next one has its alarms as well */
     last = t; lost0 = g_lost; jumps0 = g_jumps; steps0 = g_steps; fields0 = V.fields; synced0 = V.synced; r0 = r;
 }
 

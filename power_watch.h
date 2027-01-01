@@ -9,7 +9,11 @@
 #ifndef ANALOG_POWER_WATCH_H
 #define ANALOG_POWER_WATCH_H
 
+#include <pthread.h>
 #include "tg.h"
+
+/* DJI's buzzer, one note at a time: held around every note of this mod, the warning's and the beeps' (beeper.c) */
+extern pthread_mutex_t g_buzzer_mu;
 
 void power_watch_start(const tg_host *host, const char *analog_dir);
 /* analog: the service runs; status: analog.status, "" without one */

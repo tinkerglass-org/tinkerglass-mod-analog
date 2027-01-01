@@ -111,6 +111,35 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     if (shown->weak && out->quality > 2) out->quality = 2;
 }
 
+void hud_finder(const hud_in_t *in, finder_sample_t *out) {
+    const int any = in->ants != 0;                      /* no frame of the radio yet: signal_db's 0 is no level */
+    *out = (finder_sample_t){ .magic = FINDER_MAGIC, .db = (int16_t)(any ? in->signal_db : FINDER_NO_DB),
+                              .lines = (uint8_t)(any ? in->sync : 0), .four = any && in->four };
+    float max = 0;
+    for (int a = 0; a < 4; a++) if (in->power[a] > max) max = in->power[a];
+    for (int a = 0; a < 4; a++) {
+        const float p = in->power[a];
+        const long db = out->four && max > 0 && p > max * 1e-6f ? in->signal_db + lrintf(10 * log10f(p / max)) : FINDER_NO_DB;
+        out->ant[a ^ TG_ANTS_HUD_SWAP] = (int8_t)(db < FINDER_NO_DB ? FINDER_NO_DB : db > 127 ? 127 : db);
+    }
+    if (in->channel) for (size_t i = 0; i < sizeof out->channel - 1 && in->channel[i]; i++) out->channel[i] = in->channel[i];
+}
+
+/* The levels' socket, with the least buffer the kernel gives: only a few wait unread, so a finder that hangs counts as gone
+ * after a second or so. The kernel's own limit can be hundreds. */
+static int levels_open(void) {
+    const int fd = dgram_open(), least = 0;
+    if (fd >= 0) setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &least, sizeof least);
+    return fd;
+}
+
+/* 1: a finder listens, and reads */
+static int hud_levels(int fd, const hud_in_t *in) {
+    finder_sample_t s;
+    hud_finder(in, &s);
+    return dgram_send(fd, FINDER_SOCKET, &s, sizeof s);
+}
+
 static void hud_withdraw(hud_out_t *o) {
     if (unlink(o->path) == 0 || errno == ENOENT) {
         if (o->map) { munmap(o->map, o->len); o->map = NULL; }
@@ -200,6 +229,23 @@ static void run_path(char *out, size_t n, const char *name) {
     snprintf(out, n, "%s/%s", root && *root ? root : TG_PATH_RUN, name);
 }
 
+static unsigned g_alarms[ALARM_LEVELS];                 /* atomic */
+void hud_alarms(unsigned out[ALARM_LEVELS]) { for (int l = 0; l < ALARM_LEVELS; l++) out[l] = __atomic_load_n(&g_alarms[l], __ATOMIC_RELAXED); }
+
+/* After hud_params: its colour is what the alarm goes by */
+static void hud_alarm(int fd, alarm_t *a, const g3h_params_t *p, int loud) {
+    if (!loud) { alarm_reset(a); return; }
+    const int level = alarm_look(a, p->cvbs_ok, p->quality);
+    if (!level) return;
+    const beep_msg m = alarm_sound(level, loud);
+    if (dgram_send(fd, BEEP_SOCKET, &m, sizeof m)) __atomic_fetch_add(&g_alarms[level], 1u, __ATOMIC_RELAXED);
+}
+
+/* A finder that listens beeps by itself: no alarm meanwhile. A socket each: what it leaves unread fills only the levels' */
+static void hud_sounds(int beeps, int levels, alarm_t *a, const hud_in_t *in, const g3h_params_t *p, int loud) {
+    hud_alarm(beeps, a, p, hud_levels(levels, in) ? 0 : loud);
+}
+
 static void *run(void *arg) {
     (void)arg;
     const struct sched_param sp = { 0 };            /* not the viewer's real-time priority: last in line */
@@ -220,6 +266,8 @@ static void *run(void *arg) {
     analog_settings_t set;
     hud_shown_t shown = { 0 };
     hud_battery_t batt = HUD_BATTERY_NONE;
+    alarm_t alarm = { 0 };
+    const int sounds = dgram_open(), levels = levels_open();
     for (unsigned tick = 0;; tick++) {
         if (tick % 5 == 0) settings_read(R.config, &set);   /* live, as Settings changes them */
         if (tick % 10 == 0) hud_battery_look(&batt, TG_PATH_BLACKBOX_LOG);
@@ -229,11 +277,14 @@ static void *run(void *arg) {
         in.batt_pct = batt.pct;
         in.batt_charging = batt.charging;
         hud_params(&in, &set, &shown, &p);
+        hud_sounds(sounds, levels, &alarm, &in, &p, set.signal_alarm);
         g3h_update_cache(&g_cache, &p);
         const int published = hud_publish(&out, &g_cache) >= 0;       /* else the card may still say --% */
         __atomic_store_n(&g_battery, published && g_cache.main_valid && batt.pct >= 0, __ATOMIC_RELAXED);
         if (wait_quit(&tone)) break;
     }
+    if (sounds >= 0) close(sounds);
+    if (levels >= 0) close(levels);
     g_cache.main_valid = 0;
     hud_publish(&out, &g_cache);                    /* the card goes with the picture */
     if (tone >= 0) { close(tone); dgram_unlink(TONE_SOCKET); }      /* before the lock goes: the next viewer's is not touched */

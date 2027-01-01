@@ -57,6 +57,7 @@
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
     "moves the panel's pixel clock by up to 250 millionths through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
     "keeps the goggles awake while analog is on",
+    "beeps with DJI's buzzer when the picture gets weak, if the signal alarm is on",
     "with Power save or Power off after set, parks the radio when unused, and switches the goggles off after a 60 s warning",
     "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
@@ -72,6 +73,7 @@
     "preload": {
       "src": [
         "aircraft_switch.c",
+        "beeper.c",
         "capture.c",
         "clip_poll.c",
         "entry.c",
@@ -217,6 +219,18 @@
       ],
       "live": true,
       "help": "The reception HUD's size."
+    },
+    "signal_alarm": {
+      "type": "enum",
+      "label": "Signal alarm",
+      "default": "Off",
+      "options": [
+        "Off",
+        "Soft",
+        "Loud"
+      ],
+      "live": true,
+      "help": "Beeps when the picture gets weak: two short beeps near the end of range, three quick ones when it tears, two long low ones when it is gone. The Sounds mod's volume and Off can apply too. Not a guarantee: a picture can go without a warning."
     },
     "click_filter": {
       "type": "enum",

@@ -108,6 +108,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `power_save` | Off | Experimental. `1 min`, `5 min` or `10 min`: unused that long and without a signal lock for as long, the picture ends, the radio is parked and DDR lowered, until a key, a move or putting the goggles on. See [Power save](#power-save). |
 | `power_off` | Off | Experimental. `5`, `10`, `15` or `30 min`: unused that long, the goggles switch off as their power key does, never sooner than 1 min after the time of `power_save` when that is set too. The last minute is the warning: two soft clicks every 10 s, every 2 s at the end; any use cancels it. |
 | `power_volume` | 50 % | The warning's loudness, 0 to 200 % in steps of 10; 100 % is as loud as DJI's button click, whatever the Sounds mod's volume or Off. A change plays one click. 0 is silent, and then nothing is switched off. |
+| `signal_alarm` | Off | Beeps when the picture gets weak ([below](#signal-alarm)): `Off`, `Soft`, `Loud`. Applies within a second. |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, the weak-picture level (`weak`, 0 off), signal, gain and
 the samples lost to the ring and to pauses, the fields with rows that came too late for the panel (clear and noisy
@@ -449,6 +450,8 @@ In the mod's run folder (`run/analog/`):
 | `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done, the list open or the radio parked (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
 | `service.log` | a separate collector until the service and its children close their pipes, even if the service dies first | what they print, stamped `[seconds.millis]` of the monotonic clock when the collector reads it; emptied at 256 KiB; the console's Logs shows it as Analog |
 | `service-dji.log` | the same collector | DJI library lines (`DUSS<nn> :<module>:`), stamped the same way; emptied at 64 KiB; read with `tg dev shell` (contract `service_log`). If opening or writing this file fails, those lines go to `service.log` instead. |
+| `beep.sock` | the UI's part ([beeper.c](beeper.c)) | the analog programs send their beeps here ([beep.h](beep.h)) |
+| `finder.sock` | a mod that finds a lost drone, as long as it is open | the viewer sends the level here five times a second: the strongest antenna's, with all four each one's, the lines on time and the channel ([finder.h](finder.h)) |
 
 Live Spectrum snapshots travel over a RAM-only abstract-namespace `AF_UNIX` `SOCK_DGRAM` socket bound by `channels` (no files written in `run/analog/` during continuous sweeps).
 
@@ -544,6 +547,32 @@ size; a change shows within a second.
 - Level: `signal_db`, the frames' peak less the gain: dB, not an RSSI.
 - The dump engine's mask bits 0..3 are R0 R1 A2 A3 (AnalG3N's names): R0 and R1 are the crossed pair in the middle of
   the headset, A2 the left and A3 the right of the antennas that fold out (covered by hand, 2026-12-13).
+
+## Signal alarm
+
+With `signal_alarm` at Soft or Loud the goggles' buzzer says that the picture gets weak, so that the pilot need not look for it on
+the HUD. It goes by what the reception HUD shows, whether that is on the screen or not ([view/alarm.h](view/alarm.h)), and is armed
+by three seconds of a good picture: an empty channel is silent.
+
+| | When | Beeps |
+|---|---|---|
+| weak | the HUD's amber for a second: the strongest antenna down to one bar for two seconds, or under 80 % of the lines on time | two short, again every 10 s |
+| bad | the HUD's red for 0.6 s: under 60 % of the lines on time | three quick high ones, every 1.6 s, after 16 s every 5 s |
+| lost | "No video signal" | two long low ones, every 1.6 s for 5 s, then silence until the next good picture |
+
+A better level counts after two seconds, so fading does not start an alarm anew each time. Switching a transmitter off sounds like
+a lost picture. While a finder listens on `finder.sock` the alarm is silent, as the finder beeps by itself; one that hangs counts as
+gone after a second or so. `radio.log`'s 10 s line counts the alarms sent to the UI. It is a help, not a guarantee.
+
+The Sounds mod's volume and its Off apply to the alarm too while its Apply to all sounds is on. At that mod's default of 50 % the
+notes have a duty of 6 % instead of 12 % (Soft) and 15 % instead of 35 % (Loud).
+
+The picture's program sends each pattern as a datagram (`run/analog/beep.sock`, [beep.h](beep.h)) to the UI process, where
+[beeper.c](beeper.c) plays it with DJI's `BuzzerManager::playBack`, as the Sounds mod does.
+
+Tested in a fork on this mod's v0.7.0, on one Goggles 3 with an NTSC camera (flights of 2026-12-23, 12.6 minutes in sync): the weak
+alarm sounded twice in flight, the lost one each time the transmitter was switched off. On this version only host tests have run. Not
+tried on a Goggles N3; without DJI's buzzer player there the log says so and nothing beeps.
 
 ## Credits
 
