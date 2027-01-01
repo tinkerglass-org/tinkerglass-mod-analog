@@ -361,11 +361,51 @@ static void weak_colour(void) {
     printf("weak colour: %.1f of 12.0 kept, grey %.1f, %.1f left behind, %.1f held\n", kept, grey, left, held);
 }
 
+/* Sharpening on. A busy field so the horizontal high-pass actually moves pixels; for every width, level
+ * (Low/Med/High) and field parity, checksum the output and fold it into one number. The scaler now peaks
+ * out of a cached scratch and writes the framebuffer write-only; this checksum must stay what the in-place
+ * version produced, so the refactor is byte-identical. Also pre-fill the framebuffer with two opposite
+ * sentinels: a mismatch means a pixel inside the picture was left unwritten (a bounds slip). */
+static void sharpen_pictures(uint32_t want_sum) {
+    for (int i = 0; i < FIELD_H * FIELD_W; i++) {
+        const int xx = i % FIELD_W, yy = i / FIELD_W;
+        const uint8_t g = (uint8_t)((xx * 7 + yy * 13) ^ (xx << 2) ^ (yy << 1));
+        argb[i] = 0xff000000u | ((uint32_t)g << 16) | ((uint32_t)g << 8) | g;
+    }
+    static const struct { int w, h; } size[] = {
+        { PIC_W, PIC_H }, { PIC_WIDE, PIC_H }, { PIC_2X_W, PIC_2X_H }, { PIC_SMALL_W, PIC_SMALL_H } };
+    uint32_t sum = 2166136261u;
+    for (unsigned si = 0; si < sizeof size / sizeof *size; si++) {
+        width = size[si].w; height = size[si].h; picture_init(width, height);
+        for (int lvl = 1; lvl <= 3; lvl++) {
+            g_sharpen = lvl;
+            for (int lower = 0; lower <= 1; lower++) {
+                memset(&s, 0, sizeof s);
+                f.h = 240; f.lower = lower; field_lines_from_argb(&f, argb, 0, 240);
+                uint32_t seen[2];
+                for (int pass = 0; pass < 2; pass++) {
+                    memset(out, pass ? 0xff : 0x00, sizeof out);
+                    scale();
+                    uint32_t c = 2166136261u;
+                    for (int r = 0; r < height * 3 / 2; r++) for (int x = 0; x < width; x++) c = (c ^ out[r * STRIDE + x]) * 16777619u;
+                    seen[pass] = c;
+                }
+                CHECK(seen[0] == seen[1], "%dx%d lvl%d lower%d: framebuffer read back / pixel left unwritten (%08x vs %08x)",
+                      width, height, lvl, lower, seen[0], seen[1]);
+                sum = (sum ^ seen[0]) * 16777619u;
+            }
+        }
+    }
+    g_sharpen = 0;
+    CHECK(sum == want_sum, "sharpen checksum %08x, not %08x", sum, want_sum);
+}
+
 int main(void) {
     pictures(PIC_W, PIC_H, 0xfab9dd1du);
     pictures(PIC_WIDE, PIC_H, 0xdc6c90a7u);
     pictures(PIC_2X_W, PIC_2X_H, 0x17661987u);
     pictures(PIC_SMALL_W, PIC_SMALL_H, 0x5820bc81u);
+    sharpen_pictures(0xcdb37d38u);
 
     /* Field order */
     parity_t p = { 0 };

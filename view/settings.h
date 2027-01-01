@@ -23,11 +23,12 @@ typedef struct {
     int hold_lost;      /* lines with nothing of the picture left show the frame before's (field_calm) */
     int cross_colour;   /* NTSC: soften and halve the colour where a line's luma differs from the line before's (cross_colour()) */
     int cp_offload;     /* four antennas: run MRC on Sparrow2 CP core (IQP_F_CP_OFFLOAD) */
+    int sharpen;        /* luma edge peaking (picture.c g_sharpen): 0 off, 1 low, 2 medium, 3 high */
     /* the reception HUD (hud.c), g3_analog_hud.h's G3H_* values */
     int hud_side, hud_vpos, hud_size;
 } analog_settings_t;
 
 /* Defaults for what the file does not say, or when there is no file */
 void settings_read(const char *path, analog_settings_t *s);
-void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *follow, int *flywheel, int *hold, int *grain);
+void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *follow, int *flywheel, int *hold, int *grain, int *sharpen);
 #endif

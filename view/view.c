@@ -1122,7 +1122,7 @@ int main(int argc, char **argv) {
     picture_init(g_width, g_height);
     tone_read();
     fm_cvbs_init(&D, RADIO_RATE, 1);
-    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
+    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain, &g_sharpen);
     D.no_weak = !set.weak_picture;
     D.xc_on = set.cross_colour;
     D.late_core = g_calm;
@@ -1211,7 +1211,7 @@ int main(int argc, char **argv) {
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
-                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
+                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain, &g_sharpen);
                 D.no_weak = !set.weak_picture;
                 D.xc_on = set.cross_colour;
                 D.late_core = g_calm;

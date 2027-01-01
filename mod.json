@@ -344,6 +344,14 @@
       "unit": "%",
       "live": true,
       "help": "Loudness of the warning's clicks; 100 % is a stock button click, whatever the Sounds mod is set to. A change plays one click. 0: silent, and then the goggles never switch off."
+    },
+    "sharpen": {
+      "type": "enum",
+      "label": "Sharpness",
+      "default": "Off",
+      "options": ["Off", "Low", "Medium", "High"],
+      "live": true,
+      "help": "Edge peaking on the picture's luma: sharper fine detail on a strong link. Low peaks across the scan line; Medium and High also sharpen vertically (crisper horizon and window-blind lines). Too high adds halos and makes grain stand out. The OSD text keeps its own crispness. Applies at once."
     }
   },
   "menu": [
