@@ -396,18 +396,24 @@ static void levels_after_snow(void) {
 }
 
 /* A weak camera: `field` half lines a field, `broad` broad pulses with as many equalizing ones on either side, a carrier
- * `cn` dB over the noise of the whole band. `extra` half lines are at the sync tip that are no field sync, from `extra_at`. */
-static int half_lines_in, weak_broad, weak_extra;
+ * `cn` dB over the noise of the whole band. `extra` half lines are at the sync tip that are no field sync, from `extra_at`.
+ * `burst`: one half line every `every` fields is another transmitter that captures the receiver, so many sync heights under
+ * blanking. */
+static int half_lines_in, weak_broad, weak_extra, weak_dark, bursting, weak_every;
+static double weak_burst;
 static double weak_pl, extra_at[2];
 static double weak_picture(double n) {
     const double t = 2 * (n - n0) / weak_pl;
     const long hl = (long)floor(t), fj = ((hl % half_lines_in) + half_lines_in) % half_lines_in;
     const double x = (t - (double)hl) * weak_pl / 2 / US, lx = hl % 2 == 0 ? x : x + weak_pl / 2 / US;
+    const long cycle = (long)weak_every * half_lines_in;
+    bursting = weak_burst > 0 && ((hl % cycle) + cycle) % cycle == 300;
+    if (bursting) return -0.65 - 0.45 * weak_burst;
     for (int k = 0; k < 2; k++)
         if (weak_extra && (double)hl >= extra_at[k] && (double)hl < extra_at[k] + weak_extra) return x < 27.1 ? -1.1 : -0.65;
     if (fj < 3 * weak_broad) return x < (fj / weak_broad == 1 ? 27.1 : 2.3) ? -1.1 : -0.65;
     if (lx < 4.7) return -1.1;
-    return fj >= 42 && lx > 10.9 && lx < 62.0 ? -0.65 + 1.1 * (((int)((lx - 10.9) / 6.4) & 1) ? 0.1 : 0.8) : -0.65;
+    return !weak_dark && fj >= 42 && lx > 10.9 && lx < 62.0 ? -0.65 + 1.1 * (((int)((lx - 10.9) / 6.4) & 1) ? 0.1 : 0.8) : -0.65;
 }
 
 static void weak_run(double ms, double cn) {
@@ -419,7 +425,8 @@ static void weak_run(double ms, double cn) {
         for (int i = 0; i < 2048; i++) {
             phase = fmod(phase + weak_picture((double)(fed + i)), 2 * M_PI);
             urand();
-            const float re = cosf((float)phase) + s * g[rs >> 48], im = sinf((float)phase) + s * g[(rs >> 32) & 0xffff];
+            const float q = bursting ? 0.1f * s : s;    /* the captured receiver sees little noise */
+            const float re = cosf((float)phase) + q * g[rs >> 48], im = sinf((float)phase) + q * g[(rs >> 32) & 0xffff];
             ph[i] = (uint8_t)(lrintf(atan2f(im, re) * (float)(128 / M_PI)) & 255);
         }
         fm_cvbs_process_phase8(&d, ph, 2048);
@@ -439,7 +446,7 @@ static void weak_start(int field, int is_pal) {
     fm_cvbs_init(&d, (uint32_t)FS, 1);
     d.steady_black = 1;
     fed = 0; phase = 0; n0 = 400.3 + 100 * PL; rs = 88172645463325252ull;
-    half_lines_in = field; weak_broad = is_pal ? 5 : 6; weak_extra = 0;
+    half_lines_in = field; weak_broad = is_pal ? 5 : 6; weak_extra = weak_dark = bursting = 0; weak_every = 1; weak_burst = 0;
     weak_pl = is_pal ? FS / 15625.0 : PL;
 }
 
@@ -480,6 +487,22 @@ static void weak_fields(void) {
     n0 += 90 * PL;
     weak_run(100, 1.5);
     CHECK(d.v_locked && fabs(weak_off()) < 0.6, "the fields moved in noise, and are not followed: %.1f half lines off", weak_off());
+    /* a black picture, where a burst's neighbours are at blanking and take nothing off it */
+    static const int every[] = {1, 2, 3, 4, 6};
+    for (int p = 0; p < 2; p++) for (unsigned r = 0; r < sizeof every / sizeof *every; r++) {
+        weak_start(p ? 625 : 525, p);
+        weak_dark = 1;
+        weak_run(60, 20);
+        d.v_locked = d.v_have = 0;
+        n0 += 77 * weak_pl;
+        weak_every = every[r];
+        weak_burst = 4;
+        weak_run(170, 1.5);
+        int off = 0;
+        for (int k = 0; k < 60; k++) { weak_run(2, 1.5); off += !d.v_locked || fabs(weak_off()) > 0.6; }
+        printf("weak %-4s with a burst every %d fields: %2d of 60 looks off\n", p ? "PAL" : "NTSC", every[r], off);
+        CHECK(off < 30, "%s, a deep burst every %d fields: the fields are off in %d of 60 looks", p ? "PAL" : "NTSC", every[r], off);
+    }
 }
 
 /* A PAL camera after noise, or in place of an NTSC one: its line period is taken within 60 ms. Three pulses move the

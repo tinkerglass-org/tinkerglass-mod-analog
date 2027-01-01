@@ -2134,7 +2134,9 @@ static void half_lines(fm_cvbs_demod_t *d)
         const int from = (int)(at + 5.5f * us), to = (int)(at + 26.0f * us);
         int32_t sum = 0, n = 0;
         if (to <= d->vb_len) for (int i = from; i < to; i += 4, n++) sum += d->vbuf[i];
-        d->vh[(2u * d->line_ctr + (unsigned)half) & 15u] = n && depth > 0.02f ? (blank - (float)sum / ((float)n * Q13_F)) / depth : 0.0f;
+        const float v = n && depth > 0.02f ? (blank - (float)sum / ((float)n * Q13_F)) / depth : 0.0f;
+        /* a sync tip is 1: a burst far under it must not stand for the six (PAL five) half lines of a field sync alone */
+        d->vh[(2u * d->line_ctr + (unsigned)half) & 15u] = v > 1.5f ? 1.5f : v;
         if (d->vh_n < 16) d->vh_n++;
     }
 }
