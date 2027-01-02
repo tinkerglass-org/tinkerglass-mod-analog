@@ -1087,6 +1087,21 @@ static void clear_the_plane(const char *dir, const char *status_p)
 
 int main(int argc, char **argv)
 {
+#ifdef TG_LAYOUT_DATA
+    (void)argc; (void)argv;
+    /* G2 runs the host-assisted Pigeon path: open the dedicated VIDEO0 viewer. */
+    char self[512], bin[560];
+    ssize_t rn = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (rn > 0) {
+        self[rn] = 0;
+        char *b = strrchr(self, '/');
+        if (b) {
+            snprintf(bin, sizeof bin, "%.*s/analog_g2", (int)(b - self), self);
+            execl(bin, "analog_g2", (char *)NULL);
+        }
+    }
+    return 1;
+#endif
     int entry_search = argc > 1 && !strcmp(argv[1], "--entry-search");
     char dir[TGC_PATH_MAX], conf_p[TGC_PATH_MAX], status_p[TGC_PATH_MAX], scan_p[TGC_PATH_MAX], cmd_p[TGC_PATH_MAX];
     tgc_path(dir, sizeof dir, TG_PATH_ANALOG_DIR);

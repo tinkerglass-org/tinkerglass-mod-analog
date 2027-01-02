@@ -347,6 +347,9 @@ static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note
 
 int main(void)
 {
+#ifdef TG_LAYOUT_DATA
+    return 0;
+#endif
     tgc_path(g_dir, sizeof g_dir, TG_PATH_ANALOG_DIR);
     tgc_join(g_conf, sizeof g_conf, g_dir, "analog.conf");
     tgc_join(g_status, sizeof g_status, g_dir, "analog.status");

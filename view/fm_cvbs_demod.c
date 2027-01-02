@@ -1156,6 +1156,9 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
 
     if (sample_rate_hz == 0) sample_rate_hz = 15360000u;
     d->sample_rate_hz = sample_rate_hz;
+#ifdef CVBS_ROW_SINK
+    d->recover_line_period = 1;
+#endif
     d->enable_color   = enable_color;
     d->despike        = CVBS_CLICK_SPIKES;
     d->force_std      = CVBS_STD_AUTO;
@@ -2007,6 +2010,10 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
         }
     }
 
+#ifdef CVBS_TRACE_ACTIVE_LINE
+    CVBS_TRACE_ACTIVE_LINE(d, y, use_chroma);
+#endif
+
     /* ---- Where pixel 0 sits: integer sample plus a 1/8-sample phase ---- */
     const int q8 = (int)((frac + d->geo_f0[si]) * (float)CVBS_PX_PHASES + 0.5f);
     const int shift = q8 / CVBS_PX_PHASES, ph = q8 % CVBS_PX_PHASES;
@@ -2047,7 +2054,12 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
         pc.my = (int16_t)(q > 32767 ? 32767 : q);
     }
 #ifdef CVBS_OUT_YUV
-    const px_out_t row = { d->out_y[y], d->out_c[0][y], d->out_c[1][y] };
+#ifdef CVBS_ROW_SINK
+    const int dst = 0;
+#else
+    const int dst = y;
+#endif
+    const px_out_t row = { d->out_y[dst], d->out_c[0][dst], d->out_c[1][dst] };
 #else
     uint32_t *row = &d->fb[y * CVBS_OUT_W];
 #endif
@@ -2055,6 +2067,9 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     if (!use_chroma) {
         pixels_line(yb, &pc, 0, 0, 0, row);
         d->pal_prev_valid = 0;
+#ifdef CVBS_ROW_SINK
+        if (d->row_sink) d->row_sink(d->row_context, y);
+#endif
         return;
     }
 
@@ -2115,6 +2130,9 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     d->pal_prev_valid = 1;
 
     pixels_line(yb, &pc, dr, dg, db, row);
+#ifdef CVBS_ROW_SINK
+    if (d->row_sink) d->row_sink(d->row_context, y);
+#endif
 }
 
 /* ====================================================================================
@@ -2448,7 +2466,13 @@ static int line_done(fm_cvbs_demod_t *d)
     }
     /* No field sync for a field and a bit (it comes as late as 0.2 into line 263, or 313). Lines with their
      * sync may belong to the other standard's longer field: those wrap only past both. */
+#ifdef CVBS_ROW_SINK
+    /* No rows are sent while acquiring. Even with a missed pulse, let a
+     * PAL field finish so its length can overturn an old NTSC vote. */
+    const int maxl = 350;
+#else
     const int maxl = d->missed_hsync > 0 ? (d->detected_std == CVBS_STD_PAL ? 314 : 264) : 350;
+#endif
     if (d->cur_line >= maxl) {
         d->cur_line = 0;
         d->vs_frac = 0.0f;
@@ -2526,6 +2550,18 @@ static int field_sync(fm_cvbs_demod_t *d, float frac)
     }
     d->lines_last_field = d->cur_line;
     std_vote(d, d->cur_line);
+    /* After noise, p_clamp can keep the loop on the other standard's
+     * line clock indefinitely. The clocks differ by about 0.7%, far
+     * beyond crystal drift. Correct only during acquisition and only
+     * when the measured field also agrees with the standard vote. */
+    const float expected_lines = d->detected_std == CVBS_STD_PAL ? 312.5f : 262.5f;
+    if (d->recover_line_period && d->hsync_locked && s > expected_lines - 4 && s < expected_lines + 4 &&
+        (d->p_est < .996f * d->nom_line_samples || d->p_est > 1.004f * d->nom_line_samples)) {
+        ++d->line_period_corrections;
+        d->p_est = d->nom_line_samples;
+        d->h_lines = 0;
+        d->v_have = 0;
+    }
     update_fly(d);
     /* A field is a whole number of half lines long. Two in a row of the same length lock the field flywheel. */
     const float len = (float)(int)(2.0f * s + 0.5f) * 0.5f;

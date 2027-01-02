@@ -575,6 +575,7 @@ static int chunk(const req_t *q, const req_t *next) {
  * a receive window; holding the search keeps the window and with it the gain. So all three become
  * the gain we want, and a change needs a new window: the search runs for one request, then it is
  * held again. All of it is the radio's RAM; radio_close() puts the stock values back. */
+#if TG_GAIN_LAYOUT != 0
 #define SEARCH_WORD  0x7302a690u
 #define SEARCH_STOCK 0xe027e146u
 #define GAIN_TABLES  5u
@@ -688,6 +689,12 @@ static int gain_set_gapless(int db) {
     return write_streaming(&m);
 #endif
 }
+#else
+/* Goggles 2 has no Sparrow2 radio or gain tables; its Pigeon path is host-assisted. */
+static int gain_known(void) { return 0; }
+static int gain_set_idle(int db) { (void)db; return 0; }
+static int gain_set_gapless(int db) { (void)db; return -1; }
+#endif
 
 void radio_gain(int db) {
     db = db < RADIO_GAIN_MIN ? RADIO_GAIN_MIN : db > RADIO_GAIN_MAX ? RADIO_GAIN_MAX : db;

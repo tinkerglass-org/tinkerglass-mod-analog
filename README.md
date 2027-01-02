@@ -1,15 +1,18 @@
 # Analog FPV (`analog`)
 
-Analog 5.8 GHz video on the DJI Goggles 3 and Goggles N3, received by their own radio. No receiver module, no PC, nothing
-to solder: **Analog** is one more aircraft in the stock Select Aircraft menu.
+Analog 5.8 GHz video on the DJI Goggles 3 and Goggles N3, and (host-assisted, early) on the Goggles 2, received by
+their own radio. No receiver module, no PC, nothing to solder: **Analog** is one more aircraft in the stock Select
+Aircraft menu (on Goggles 2 the Pigeon path needs the host companion; see [G2-PIGEON.md](G2-PIGEON.md)).
 
 ```
 VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, NTSC/PAL ─► VIDEO0, below the stock UI
 ```
 
 Status: **stable** on the Goggles 3 with firmware 01.00.1600 (build 38460), **new** on the Goggles N3 with firmware
-01.00.1500 (build 41539), see [Goggles N3](#goggles-n3). On anything else the mod changes nothing. Tested with one NTSC
-transmitter, on the bench and in flight. What was validated and what was not is in
+01.00.1500 (build 41539), see [Goggles N3](#goggles-n3). Goggles 2 (`zv900`) has an early host-assisted Pigeon analog
+display path (`analog_g2` + `analog_g2_daemon`, `tools/g2_host.py`) requiring an OpenDJI host bringup and Pigeon sender;
+see [G2-PIGEON.md](G2-PIGEON.md). On anything else the mod changes nothing. Tested with one NTSC transmitter, on the bench
+and in flight. What was validated and what was not is in
 [docs/safety.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/safety.md).
 
 ## Using it

@@ -43,7 +43,8 @@
   },
   "platforms": {
     "zv902": "1.0.1600",
-    "zv300": "1.0.1500"
+    "zv300": "1.0.1500",
+    "zv900": "1.12.0 || 1.15.0"
   },
   "default": false,
   "maturity": "stable",
@@ -119,6 +120,43 @@
           "-O3",
           "-mtune=cortex-a55",
           "-DCVBS_OUT_YUV"
+        ]
+      },
+      "analog_g2": {
+        "src": [
+          "view/g2/g2_display.c"
+        ],
+        "libs": [
+          "dl",
+          "m"
+        ],
+        "cflags": [
+          "-O3",
+          "-mcpu=cortex-a53",
+          "-mtune=cortex-a55"
+        ]
+      },
+      "analog_g2_daemon": {
+        "src": [
+          "view/g2/pigeon_sdr_daemon.c",
+          "view/g2/fm_cvbs_demod.c"
+        ],
+        "cflags": [
+          "-O3",
+          "-ffast-math",
+          "-mcpu=cortex-a53",
+          "-mtune=cortex-a55",
+          "-DODJI_CVBS_NEON",
+          "-DODJI_CVBS_WORKER",
+          "-DODJI_G2_FAST_BLIT=1",
+          "-nostdlib",
+          "-ffreestanding",
+          "-fno-builtin",
+          "-fno-stack-protector",
+          "-U_FORTIFY_SOURCE",
+          "-D_FORTIFY_SOURCE=0",
+          "-mno-outline-atomics",
+          "-static-pie"
         ]
       }
     },

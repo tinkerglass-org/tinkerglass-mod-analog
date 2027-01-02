@@ -88,6 +88,7 @@ typedef struct {
 typedef struct {
     /* Configuration */
     uint32_t sample_rate_hz;   /* e.g. 15360000 or 7680000 */
+    int      recover_line_period; /* Pigeon offline rows: correct a wrong-standard line clock during acquisition */
     int      enable_color;     /* 1 = quadrature chroma + color killer, 0 = luma only */
     int      invert_fm;        /* 0 = standard FPV (sync = lower freq), 1 = inverted */
     int      despike;          /* click filter of the phase8 path: CVBS_CLICK_* (default CVBS_CLICK_SPIKES) */
@@ -145,6 +146,7 @@ typedef struct {
     uint8_t  tip_noise[CVBS_OUT_H_MAX];  /* per line drawn: the sync tip's noise in luma codes, x4 (the picture's noise, for field_calm) */
 
     /* Telemetry / lock diagnostics */
+    uint32_t line_period_corrections;
     uint32_t hsync_count;
     uint32_t hsync_on_time;    /* those that came one line after the last, within 1 us: line_ctr counts all lines */
     uint32_t vsync_count;
@@ -302,6 +304,10 @@ typedef struct {
     int      phase_changed;     /* parity votes belong to the old field phase */
     int      fly_mode;          /* the flywheel setting the state above was built with */
     float    vs_frac;           /* where in its line the last V-sync was detected (0..1 of a line) */
+#ifdef CVBS_ROW_SINK
+    void    *row_context;
+    void   (*row_sink)(void *ctx, unsigned y);
+#endif
 } fm_cvbs_demod_t;
 
 /* Initialize demodulator state for a given sample rate (e.g. 15360000 or 7680000). */

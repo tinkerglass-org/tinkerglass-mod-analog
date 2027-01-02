@@ -375,6 +375,11 @@ __attribute__((visibility("default")))
 int tg_mod_init(const tg_host *host)
 {
     H = host;
+#ifdef TG_LAYOUT_DATA
+    /* G2 uses the host-assisted Pigeon stream and its own menu app. */
+    TG_LOG(H, TG_INFO, "G2 host-assisted mode: stock UI hooks disabled");
+    return 0;
+#endif
     snprintf(g_dir, sizeof g_dir, "%s", TG_PATH_ANALOG_DIR);
     mkdir(g_dir, 0755);   /* best effort; the radio side may have made it, and
                              a missing dir only means the press does nothing */
